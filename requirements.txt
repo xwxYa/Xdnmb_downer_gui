@@ -1,8 +1,5 @@
-# Xdnmb下载器依赖包
-
-# 网络请求（必需）
+# Xdnmb 下载器依赖包（仅用 CLI 时只需 requests）
 requests>=2.28.0
-
-# 注意：
-# - Cookie需要手动获取，程序会打开X岛网站并显示获取步骤
-# - 按F12打开开发者工具，在Console输入 document.cookie 即可获取
+fastapi>=0.110.0
+uvicorn>=0.27.0
+pywebview>=5.0.0

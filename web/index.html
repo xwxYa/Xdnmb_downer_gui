@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="system">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Xdnmb 下载器</title>
+  <link rel="icon" type="image/png" href="/assets/icon.png" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 左侧导航栏 -->
+    <aside class="sidebar">
+      <div class="brand pywebview-drag-region">
+        <div class="brand-row">
+          <img class="brand-icon" src="/assets/icon.png" alt="Xdnmb" />
+          <div>
+            <div class="brand-title">Xdnmb<span class="brand-dot"></span></div>
+            <div class="brand-sub">X岛匿名版串归档与迁移</div>
+          </div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-page="single">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
+          </svg>
+          <span>单串下载</span>
+        </button>
+        <button class="nav-item" data-page="batch">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M4 6h16M4 12h16M4 18h10"/>
+          </svg>
+          <span>订阅批量下载</span>
+        </button>
+        <button class="nav-item" data-page="migrate">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M7 7h10m0 0l-3-3m3 3l-3 3M17 17H7m0 0l3 3m-3-3l3-3"/>
+          </svg>
+          <span>订阅迁移</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button id="btn-open-output" class="btn btn-ghost full-width">
+          打开输出目录 (.tmp)
+        </button>
+        <div class="theme-block">
+          <span class="muted-label">外观主题</span>
+          <div class="segmented" id="theme-seg">
+            <button data-val="system" class="active">跟随</button>
+            <button data-val="light">浅色</button>
+            <button data-val="dark">深色</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 右侧主工作区 -->
+    <div class="main-wrap">
+      <!-- 顶部全局 Cookie 条 + 原生无边框窗口控制 -->
+      <header class="topbar pywebview-drag-region" id="titlebar-drag">
+        <div class="cookie-status">
+          <span id="cookie-dot" class="dot warn"></span>
+          <span class="cookie-label">全局 Cookie</span>
+        </div>
+        <input
+          id="cookie-input"
+          class="input flex-1"
+          type="text"
+          placeholder="粘贴浏览器 document.cookie 或 PHPSESSID=...; userhash=..."
+        />
+        <div class="btn-group">
+          <button id="btn-save-cookie" class="btn btn-ink">保存</button>
+          <button id="btn-open-xdao" class="btn btn-ghost">打开X岛</button>
+          <button id="btn-cookie-help" class="btn btn-ghost">帮助</button>
+        </div>
+        <div class="win-controls" id="win-controls">
+          <button class="win-btn" id="win-min" title="最小化">
+            <svg viewBox="0 0 12 12"><path d="M2 6h8" stroke="currentColor" stroke-width="1.3"/></svg>
+          </button>
+          <button class="win-btn" id="win-max" title="最大化/还原">
+            <svg viewBox="0 0 12 12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+          </button>
+          <button class="win-btn win-close" id="win-close" title="关闭">
+            <svg viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- 页面容器 -->
+      <main class="content">
+        <!-- 页面 1：单串下载 -->
+        <section class="page active" id="page-single">
+          <div class="page-head">
+            <h1>单串下载</h1>
+            <p class="page-desc">输入串号或完整链接，一键清洗并归档为 EPUB、TXT 或 Markdown。</p>
+          </div>
+
+          <div class="card">
+            <div class="grid-2">
+              <div class="field">
+                <label>串 ID 或网址</label>
+                <input id="single-id" class="input" type="text" placeholder="如 51340998 或 https://www.nmbxd1.com/t/51340998" />
+              </div>
+              <div class="field">
+                <label>自定义标题 <span class="hint">（留空使用原标题）</span></label>
+                <input id="single-title" class="input" type="text" placeholder="可选，覆盖导出文件名与书名" />
+              </div>
+            </div>
+          </div>
+
+          <div class="grid-options">
+            <div class="card">
+              <div class="card-title">输出格式与模式</div>
+              <div class="pill-group" id="single-formats">
+                <label class="pill"><input type="checkbox" value="epub" /><span>EPUB</span></label>
+                <label class="pill"><input type="checkbox" value="txt" checked /><span>TXT</span></label>
+                <label class="pill"><input type="checkbox" value="md_online" /><span>Markdown · 在线图</span></label>
+                <label class="pill"><input type="checkbox" value="md_local" /><span>Markdown · 本地图</span></label>
+              </div>
+              <div class="inline-controls">
+                <div class="inline-group">
+                  <span class="muted-label">下载模式</span>
+                  <div class="segmented" data-sync="mode">
+                    <button data-val="all" class="active">所有回复</button>
+                    <button data-val="po">只看PO</button>
+                  </div>
+                </div>
+                <div class="inline-group">
+                  <span class="muted-label">本地图路径</span>
+                  <div class="segmented" data-sync="md-path">
+                    <button data-val="relative" class="active">相对路径</button>
+                    <button data-val="absolute">绝对路径</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head-row">
+                <div class="card-title">内容过滤</div>
+                <button id="btn-words" class="btn btn-ghost btn-sm">管理词汇表</button>
+              </div>
+              <div class="check-stack">
+                <label class="check-row"><input type="checkbox" data-sync-check="filter-auto" /><span>自动过滤短回复（≤25字且无图）</span></label>
+                <label class="check-row"><input type="checkbox" data-sync-check="filter-smart" /><span>智能过滤无意义回复（fy / mark 等）</span></label>
+                <label class="check-row"><input type="checkbox" data-sync-check="filter-manual" /><span>手动审核模式（弹窗逐条确认）</span></label>
+              </div>
+            </div>
+          </div>
+
+          <div class="action-bar">
+            <button id="btn-single-start" class="btn btn-accent">开始下载</button>
+            <button id="btn-clear-log" class="btn btn-ghost">清空日志</button>
+            <div class="progress-track">
+              <div id="single-progress" class="progress-fill"></div>
+            </div>
+          </div>
+
+          <div class="card log-card">
+            <div class="card-head-row">
+              <div class="card-title">运行日志</div>
+              <span class="muted-label">版权归属原作者与X岛匿名版，请在24小时内删除</span>
+            </div>
+            <pre id="log-box" class="log-box"></pre>
+          </div>
+        </section>
+
+        <!-- 页面 2：订阅批量下载 -->
+        <section class="page" id="page-batch">
+          <div class="page-head">
+            <h1>订阅批量下载</h1>
+            <p class="page-desc">拉取订阅列表、关键词筛选、批量应用过滤规则并按时间戳归档。</p>
+          </div>
+
+          <div class="card">
+            <div class="row-gap">
+              <input id="batch-uuid" class="input flex-1" type="text" placeholder="输入订阅 UUID" />
+              <button id="btn-batch-fetch" class="btn btn-ink">获取订阅列表</button>
+              <button id="btn-uuid-help" class="btn btn-ghost">UUID 教程</button>
+            </div>
+            <div class="batch-options-strip">
+              <div class="pill-group" id="batch-formats">
+                <label class="pill"><input type="checkbox" value="epub" /><span>EPUB</span></label>
+                <label class="pill"><input type="checkbox" value="txt" checked /><span>TXT</span></label>
+                <label class="pill"><input type="checkbox" value="md_online" /><span>MD在线</span></label>
+                <label class="pill"><input type="checkbox" value="md_local" /><span>MD本地</span></label>
+              </div>
+              <div class="segmented" data-sync="mode">
+                <button data-val="all" class="active">所有回复</button>
+                <button data-val="po">只看PO</button>
+              </div>
+              <div class="segmented" data-sync="md-path">
+                <button data-val="relative" class="active">相对路径</button>
+                <button data-val="absolute">绝对路径</button>
+              </div>
+            </div>
+            <div class="batch-filter-strip">
+              <span class="muted-label">批量过滤：</span>
+              <label class="check-row"><input type="checkbox" data-sync-check="filter-auto" /><span>短回复</span></label>
+              <label class="check-row"><input type="checkbox" data-sync-check="filter-smart" /><span>无意义词</span></label>
+              <label class="check-row"><input type="checkbox" data-sync-check="filter-manual" /><span>手动审核</span></label>
+              <input id="batch-search" class="input input-sm search-box" type="text" placeholder="按标题 / 串号 / 内容筛选..." />
+            </div>
+          </div>
+
+          <div class="status-strip">
+            <span id="batch-status" class="muted-label">尚未获取订阅列表</span>
+            <div class="progress-track flex-1"><div id="batch-progress" class="progress-fill"></div></div>
+          </div>
+
+          <div class="card list-card">
+            <div id="batch-list" class="thread-list">
+              <div class="empty-state">输入订阅 UUID 并点击“获取订阅列表”</div>
+            </div>
+          </div>
+
+          <div class="list-footer">
+            <div class="pager">
+              <div class="segmented" id="batch-ps">
+                <button data-val="10">10条</button>
+                <button data-val="25" class="active">25条</button>
+                <button data-val="50">50条</button>
+              </div>
+              <button id="batch-prev" class="btn btn-ghost btn-sm">◀</button>
+              <span id="batch-page-info" class="muted-label">第 1 / 1 页</span>
+              <button id="batch-next" class="btn btn-ghost btn-sm">▶</button>
+            </div>
+            <div class="btn-group">
+              <button id="batch-sel-page" class="btn btn-ghost btn-sm">选本页</button>
+              <button id="batch-sel-all" class="btn btn-ghost btn-sm">全选</button>
+              <button id="batch-sel-inv" class="btn btn-ghost btn-sm">反选</button>
+              <button id="batch-sel-clr" class="btn btn-ghost btn-sm">清空</button>
+              <button id="btn-batch-start" class="btn btn-accent">开始批量下载 (0)</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 页面 3：订阅迁移 -->
+        <section class="page" id="page-migrate">
+          <div class="page-head">
+            <h1>订阅迁移</h1>
+            <p class="page-desc">将选中的源订阅串复制到目标 UUID，自动跳过目标中已存在的串，源订阅完整保留。</p>
+          </div>
+
+          <div class="card">
+            <div class="row-gap">
+              <input id="mig-source" class="input flex-1" type="text" placeholder="源 UUID（旧）" />
+              <input id="mig-target" class="input flex-1" type="text" placeholder="目标 UUID（新）" />
+              <button id="btn-mig-fetch" class="btn btn-ink">获取源列表</button>
+            </div>
+            <div class="batch-filter-strip" style="margin-top:10px">
+              <span class="muted-label">快速筛选：</span>
+              <input id="mig-search" class="input input-sm search-box" type="text" placeholder="按标题 / 串号 / 内容筛选..." />
+            </div>
+          </div>
+
+          <div class="status-strip">
+            <span id="mig-status" class="muted-label">填写源/目标 UUID 后点击获取源列表</span>
+            <div class="progress-track flex-1"><div id="mig-progress" class="progress-fill"></div></div>
+          </div>
+
+          <div class="card list-card">
+            <div id="mig-list" class="thread-list">
+              <div class="empty-state">暂无源订阅数据</div>
+            </div>
+          </div>
+
+          <div class="list-footer">
+            <div class="pager">
+              <div class="segmented" id="mig-ps">
+                <button data-val="10">10条</button>
+                <button data-val="25" class="active">25条</button>
+                <button data-val="50">50条</button>
+              </div>
+              <button id="mig-prev" class="btn btn-ghost btn-sm">◀</button>
+              <span id="mig-page-info" class="muted-label">第 1 / 1 页</span>
+              <button id="mig-next" class="btn btn-ghost btn-sm">▶</button>
+            </div>
+            <div class="btn-group">
+              <button id="mig-sel-page" class="btn btn-ghost btn-sm">选本页</button>
+              <button id="mig-sel-all" class="btn btn-ghost btn-sm">全选</button>
+              <button id="mig-sel-inv" class="btn btn-ghost btn-sm">反选</button>
+              <button id="mig-sel-clr" class="btn btn-ghost btn-sm">清空</button>
+              <button id="btn-mig-start" class="btn btn-accent">开始迁移 (0)</button>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- 通用文本弹窗（教程） -->
+  <div id="modal-text" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="modal-text-title">帮助</h2>
+        <button class="icon-close" data-close="modal-text">✕</button>
+      </div>
+      <pre id="modal-text-body" class="guide-pre"></pre>
+      <div class="modal-foot">
+        <button class="btn btn-ink" data-close="modal-text">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 无意义词汇表管理弹窗 -->
+  <div id="modal-words" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>无意义词汇表</h2>
+        <button class="icon-close" data-close="modal-words">✕</button>
+      </div>
+      <p class="muted-label" style="margin-bottom:10px">每行一个词，精确匹配（英文忽略大小写），保存后自动持久化。</p>
+      <textarea id="words-textarea" class="textarea" rows="12"></textarea>
+      <div class="modal-foot between">
+        <button id="btn-words-reset" class="btn btn-ghost">恢复默认</button>
+        <div class="btn-group">
+          <button class="btn btn-ghost" data-close="modal-words">取消</button>
+          <button id="btn-words-save" class="btn btn-accent">保存词汇表</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 手动审核弹窗 -->
+  <div id="modal-review" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <div>
+          <h2 id="review-title">手动审核</h2>
+          <span id="review-reason" class="badge"></span>
+        </div>
+        <button id="btn-review-skip-x" class="icon-close" title="跳过剩余并继续">✕</button>
+      </div>
+      <div id="review-body" class="review-box"></div>
+      <div class="modal-foot between">
+        <span class="muted-label">快捷键：D 删除 · K 保留</span>
+        <div class="btn-group">
+          <button id="btn-review-skip" class="btn btn-ghost">跳过剩余</button>
+          <button id="btn-review-keep" class="btn btn-ink">保留 (K)</button>
+          <button id="btn-review-del" class="btn btn-danger">删除 (D)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast 通知容器 -->
+  <div id="toast-root" class="toast-root"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

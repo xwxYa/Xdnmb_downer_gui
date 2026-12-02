@@ -1,190 +1,67 @@
-# Xdnmb_downer_gui
-X岛匿名版的下载工具（GUI版）
+# Xdnmb 下载器
 
-### 请勿用于违法用途，工具仅供学习交流使用，所下载及生成的文件版权属于X岛匿名版与原作者所有，请在24小时内删除
+X岛匿名版串归档与订阅管理工具，提供桌面端与轻量命令行工具，共用同一套核心引擎。
 
-本意用于打包缓存小说版的文章，顺便提供更好的阅读体验
+> 免责声明：本工具仅供学习交流使用，所下载及生成的文件版权归原作者与 X岛匿名版所有，请在 24 小时内删除。
 
-生成后的TXT、EPUB与Markdown文件均位于.tmp文件夹内
+---
 
-## 安装依赖
+## 核心特性
 
-```bash
-pip install -r requirements.txt
-```
+- **多格式导出**：支持 `TXT`、`EPUB`（完整 XML 实体转义 + 标准打包）、`Markdown（在线图 / 本地图，支持相对与绝对路径）`，同时导出在线与本地 Markdown 不互相覆盖。
+- **双下载模式**：支持下载所有回复或只看 PO，内置增量分页缓存。
+- **智能内容过滤**：自动过滤短回复（≤25字且无图）、无意义词汇过滤（支持自定义词汇表持久化，英文忽略大小写）、GUI 弹窗逐条手动审核（快捷键 `D` 删除 / `K` 保留）。
+- **订阅批量下载 & 迁移**：支持实时关键词搜索、全选/反选/分页勾选、批量应用过滤规则、跨 UUID 迁移自动去重且保留源订阅。
 
-**注意**：只需要安装 `requests` 库，无其他依赖
+---
 
 ## 快速开始
 
-### GUI版本（推荐）
+### 方式一：下载编译版（推荐）
 
-**启动程序**：
-- Windows：双击 `run_gui.bat` 或运行 `python gui.py`
-- Linux/Mac：执行 `bash run_gui.sh` 或 `python3 gui.py`
+在 Releases 下载单文件 `Xdnmb.exe`：
+- **直接双击**：启动无边框桌面端 GUI；
+- **终端带参数运行**：同一份 `Xdnmb.exe` 也可直接作为命令行工具使用（如 `Xdnmb.exe dl 51340998 -f epub`）。
 
-**使用步骤**：
+### 方式二：拉取源码一键启动
 
-#### 📥 单串下载
-1. 点击"打开X岛"按钮，在浏览器中登录（如已登录可跳过）
-2. 按F12打开开发者工具，在Console（控制台）输入 `document.cookie` 并回车
-3. 复制输出的Cookie，粘贴到程序的Cookie输入框，点击"保存"
-4. 输入串ID（如：51340998）或直接粘贴串网址
-5. 选择下载模式（所有回复/只下载PO的回复）
-6. 选择输出格式（EPUB/TXT/Markdown）
-7. 可选：设置自定义标题和内容过滤
-8. 点击"开始下载"，文件保存在`.tmp`文件夹
+- **Windows**：直接双击 `run_gui.bat`（首次运行自动创建 `.venv` 并安装轻量依赖，约数 MB，随后直接打开桌面端）；
+- **Linux / macOS**：执行 `bash run_gui.sh`。
 
-#### 📚 订阅批量下载（新功能）
-1. 切换到"订阅批量下载"Tab页
-2. 获取订阅UUID
-3. 在UUID输入框粘贴UUID，点击"获取订阅列表"
-4. 勾选想要下载的串（支持全选/反选/清空操作）
-5. 选择输出格式（EPUB/TXT/Markdown）
-6. 点击"开始批量下载"
-7. 文件按时间戳和串内容组织：`.tmp/订阅_时间戳/串内容前100字/文件.格式`
-
-#### 🔄 订阅迁移（新功能）
-1. 切换到"订阅迁移"Tab页
-2. 输入源UUID（需要迁移的旧订阅UUID）
-3. 输入目标UUID（迁移到的新订阅UUID）
-4. 点击"获取源订阅列表"
-5. 勾选想要迁移的串（支持全选/反选/清空操作）
-6. 点击"开始迁移"
-7. 迁移完成后会显示统计结果（成功/跳过/失败数量）
-
-
-**功能特点**：
-- **智能内容过滤**：三种过滤模式提升阅读体验
-  - 自动过滤短回复（≤25字且无图片）
-  - 智能过滤无意义回复（fy、mark、jmjp等）
-  - 手动审核模式（逐条确认）
-  - 可视化词汇表管理
-- **双下载模式**：支持下载所有回复或只下载PO的回复
-- **增量更新**：缓存机制支持串更新后只下载新回复
-- **订阅批量下载**：一键下载所有订阅串，支持勾选、预览、错误恢复
-  - 可视化订阅列表：显示串ID、标题、内容预览、最后回复时间
-  - 灵活选择：全选/反选/清空快捷操作，支持分页浏览
-  - 自动组织：按时间戳创建文件夹，每个串独立子文件夹
-  - 智能命名：使用串主内容前100字命名文件夹，易于识别
-  - 进度统计：实时显示成功/失败数量，详细错误日志
-- **订阅迁移**：将订阅从一个UUID复制到另一个UUID
-  - 自动去重检测，避免重复添加
-  - 批量选择支持，支持分页浏览
-  - 源保留模式，只复制不删除
-  - 错误恢复机制，单个失败不影响整体
-
-
-### 命令行版本
-
-`python run.py`
-
-如果喜欢自定义可以自己修改main.py
-
-`python main.py`
-
-## Cookie获取说明
-
-初次使用请先获取cookies，有以下几种方式：
-
-### 方式一：使用书签工具
-1. 创建书签，URL填入：
-   ```javascript
-   javascript:(function(){let domain=document.domain;let cookie=document.cookie;prompt('Cookies: '+domain, cookie)})();
-   ```
-2. 访问 https://www.nmbxd1.com 并登录
-3. 点击书签，复制弹出的Cookie内容
-4. 粘贴到程序的Cookie输入框
-
-### 方式二：使用开发者工具
-1. 打开浏览器访问 https://www.nmbxd1.com 并登录
-2. 按 F12 打开开发者工具
-3. 切换到 "Console"（控制台）标签
-4. 在底部输入 `document.cookie` 并回车
-5. 复制输出的内容（以 PHPSESSID= 开头）
-6. 粘贴到程序的Cookie输入框
-
-## 订阅UUID获取说明
-
-订阅批量下载功能需要订阅UUID，获取方法如下：
-
-### 方法一：使用手机客户端（推荐）
-
-操作步骤（根据客户端版本，界面略有差异）：
-
-#### 方式1：从收藏页面进入
-1. 打开X岛客户端，进入"收藏"页面
-2. 点击右上角的设置图标⚙️
-3. 找到"订阅ID"或"配置订阅ID"选项
-4. 即可看到你的订阅UUID
-
-#### 方式2：从设置页面进入
-1. 打开X岛客户端，进入"设置"页面
-2. 选择"通用设置"或"配置"选项
-3. 找到"订阅ID"或"订阅ID管理"
-4. 即可看到你的订阅UUID
-
-**图文示例**：
-
-<table>
-<tr>
-<td><img src="images/蓝岛.jpg" width="250"><br><center>蓝岛</center></td>
-<td><img src="images/黎明岛.jpg" width="250"><br><center>黎明岛K</center></td>
-</tr>
-<tr>
-<td><img src="images/氢岛.jpg" width="250"><br><center>氢岛</center></td>
-<td><img src="images/紫岛.jpg" width="250"><br><center>紫岛</center></td>
-</tr>
-</table>
-
-
-### 方法二：使用开发者工具
-1. 打开浏览器访问 https://www.nmbxd1.com 并登录
-2. 进入"订阅"页面
-3. 按 F12 打开开发者工具
-4. 切换到 "Network"（网络）标签
-5. 刷新页面
-6. 在网络请求列表中找到包含 `feed/uuid/` 的请求
-7. 点击该请求，从URL中复制UUID
-   - 例如：`https://api.nmb.best/Api/feed/uuid/XXXXXXXX/page/1`
-   - UUID就是 `XXXXXXXX` 部分
-
-### 方法三：从浏览器URL获取
-1. 在X岛网站进入订阅页面
-2. 查看浏览器地址栏URL
-3. 如果URL包含UUID参数，直接复制
-
-
-## 文件结构示例
-
-### 单串下载
-```
-.tmp/
-  ├── 串标题.epub
-  ├── 串标题.txt
-  ├── 串标题.md
-  └── 串标题_files/       (Markdown本地图片模式)
-      └── images/
-          ├── image1.jpg
-          └── image2.png
+手动安装运行：
+```bash
+pip install -r requirements.txt
+python app.py
 ```
 
-### 订阅批量下载
-```
-.tmp/
-  └── 订阅_2025-12-03_14-30-00/
-      ├── 【综合】大家都在看什么书/
-      │   ├── 【综合】大家都在看什么书.epub
-      │   ├── 【综合】大家都在看什么书.txt
-      │   └── 【综合】大家都在看什么书.md
-      ├── 【欢乐恶搞】今天发生的搞笑事/
-      │   └── ...
-      └── 【技术交流】Python学习心得/
-          └── ...
+---
+
+## CLI 用法
+
+如果只需要命令行，装一个 `pip install requests` 即可直接运行 `cli.py`：
+
+```bash
+# 保存 / 查看 Cookie（与 GUI 共享配置）
+python cli.py cookie set "PHPSESSID=xxx; userhash=yyy"
+python cli.py cookie show
+
+# 单串下载（支持串号或完整链接）
+python cli.py dl 51340998 -f txt,epub,md,md_local --po --filter auto,smart -t "自定义标题"
+
+# 订阅列表 / 批量下载 / 订阅迁移
+python cli.py sub list --uuid YOUR_UUID
+python cli.py sub dl --uuid YOUR_UUID --all -f epub,md_local --filter auto,smart
+python cli.py sub migrate --from OLD_UUID --to NEW_UUID --all
+
+# 管理无意义过滤词汇表
+python cli.py words list
+python cli.py words add "插眼"
+python cli.py words reset
 ```
 
-## 题外话
+---
 
-> 版权的代码我直接摆在你脸上了，反正公开的东西想搞事的谁也拦不住
->
-> 不搞编译了，没用的东西.jpg
+## 自行打包单文件 `.exe`
+
+Windows 下直接双击 `build_exe.bat`，将自动调用 PyInstaller 生成单文件 `dist/Xdnmb.exe`。
+
