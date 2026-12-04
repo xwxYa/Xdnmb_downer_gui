@@ -391,6 +391,24 @@ class TestCoreFixes(unittest.TestCase):
         self.assertEqual(r_list.status_code, 200)
         self.assertIn("categories", r_list.json())
 
+    def test_markdown_escape_angle_brackets_and_single_footer_hr(self):
+        from src.exporter import Markdown
+
+        with tempfile.TemporaryDirectory() as tmp:
+            md = Markdown("测试串", "https://www.nmbxd1.com/t/69888796", mode="online", output_dir=tmp)
+            md.add_cover("封面含 &lt;大成功&gt; 文本")
+            md.add_text("正文含 &lt;test&gt; 和 <b>69</b><small>[1,100]</small>", "无标题")
+            path = md.finish()
+
+            with open(path, encoding="utf-8") as f:
+                content = f.read()
+            self.assertIn("&lt;大成功>", content)
+            self.assertIn("&lt;test>", content)
+            self.assertIn("69[1,100]", content)
+            self.assertNotIn("<test>", content)
+            self.assertNotIn("---\n\n\n\n---", content)
+            self.assertEqual(content.count("\n---\n"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

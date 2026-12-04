@@ -329,6 +329,7 @@ class Markdown:
 
         self.filepath = os.path.join(self.output_dir, f"{self.file_stem}.md")
         self.f = open(self.filepath, "w", encoding="utf-8")
+        self._ended_with_hr = False
 
     def plugin(self, Net: Network):
         self.s = Net
@@ -351,13 +352,15 @@ class Markdown:
         return None
 
     def format_text(self, text):
-        return "\n\n".join(_split_html_lines(text))
+        lines = [line.replace("<", "&lt;") for line in _split_html_lines(text)]
+        return "\n\n".join(lines)
 
     def add_cover(self, text):
         self.f.write(f"# {self.raw_name}\n\n")
         self.f.write(f"**来源**: [{self.url}]({self.url})\n\n")
         self.f.write("## 简介\n\n")
         self.f.write(f"{self.format_text(text)}\n\n---\n\n")
+        self._ended_with_hr = True
 
     def add_text(self, text, title, pics=None):
         self.f.write(f"## {title}\n\n")
@@ -370,9 +373,11 @@ class Markdown:
                 else:
                     self.f.write(f"![图片]({pic_url})\n\n")
         self.f.write("---\n\n")
+        self._ended_with_hr = True
 
     def finish(self):
-        self.f.write("\n\n---\n\n")
+        if not self._ended_with_hr:
+            self.f.write("\n\n---\n\n")
         self.f.write("*本文档由 Xdnmb_downer 生成*\n\n")
         self.f.write(f"*来源: {self.url}*\n\n")
         self.f.write("*版权归属原作者及X岛匿名版所有，请在24小时内删除*\n")
