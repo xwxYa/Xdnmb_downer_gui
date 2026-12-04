@@ -1,9 +1,10 @@
 import datetime
 import os
 import re
+import shutil
 from .api import Xdnmb, XdnmbException, normalize_cookie_header, parse_cookie_fields, parse_thread_id
 from .config import ConfigStore
-from .exporter import Epub, TXT, Markdown, mkdir, sanitize_folder_name
+from .exporter import Epub, TXT, Markdown, HtmlExporter, mkdir, rebuild_html_catalog, sanitize_folder_name
 from .filter import ContentFilter
 
 
@@ -118,6 +119,9 @@ class DownloadService:
         formats: list,
         md_path_type: str = "relative",
         output_dir: str = ".tmp",
+        html_output_dir: str = "",
+        po_hashes=None,
+        index_href: str = "",
         log_cb=None,
     ) -> list:
         def _log(msg):
@@ -206,6 +210,43 @@ class DownloadService:
             generated.append(out)
             _log(f"Markdown (本地) 已生成: {out}")
 
+        want_html_online = "html" in formats or "html_online" in formats
+        want_html_local = "html_local" in formats
+        both_html = want_html_online and want_html_local
+        html_dir = html_output_dir or output_dir
+
+        if want_html_online:
+            _log("正在生成 X岛风格 HTML (在线图)...")
+            h = HtmlExporter(
+                raw_title, thread_id, thread_url,
+                output_dir=html_dir, mode="online", index_href=index_href,
+            )
+            if po_hashes:
+                h.set_po_hashes(po_hashes)
+            h.set_main_post(fin)
+            for reply in replies:
+                h.add_reply(reply)
+            out = h.finish()
+            generated.append(out)
+            _log(f"HTML (在线) 已生成: {out}")
+
+        if want_html_local:
+            _log("正在生成 X岛风格 HTML (本地图，并发下载配图)...")
+            suffix = "_local" if both_html else ""
+            h = HtmlExporter(
+                raw_title, thread_id, thread_url,
+                output_dir=html_dir, mode="local", filename_suffix=suffix, index_href=index_href,
+            )
+            h.plugin(client.s)
+            if po_hashes:
+                h.set_po_hashes(po_hashes)
+            h.set_main_post(fin)
+            for reply in replies:
+                h.add_reply(reply)
+            out = h.finish()
+            generated.append(out)
+            _log(f"HTML (本地) 已生成: {out}")
+
         return generated
 
     def download_single(
@@ -220,6 +261,7 @@ class DownloadService:
         filter_smart: bool = False,
         manual_reviewer=None,
         extra_po_hashes=None,
+        build_index: bool = False,
         output_dir: str = ".tmp",
         log_cb=None,
     ) -> dict:
@@ -246,6 +288,7 @@ class DownloadService:
         orig_count = len(fin.get("Replies", []))
         _log(f"获取完成：{orig_count} 条回复 | 标题：{fin.get('title')}")
 
+        whitelist = []
         if extra_hashes:
             fin["Replies"], whitelist = filter_replies_by_po_hashes(fin, extra_hashes)
             _log(
@@ -261,16 +304,25 @@ class DownloadService:
                 log_cb=log_cb,
             )
 
+        has_html = any(f in formats for f in ("html", "html_online", "html_local"))
+        html_dir = os.path.join(output_dir, "html") if has_html else output_dir
+        index_href = "../index.html" if (build_index and has_html) else ""
         files = self.export_thread(
             fin, thread_id, client, formats,
-            md_path_type=md_path_type, output_dir=output_dir, log_cb=log_cb,
+            md_path_type=md_path_type, output_dir=output_dir, html_output_dir=html_dir,
+            po_hashes=whitelist, index_href=index_href, log_cb=log_cb,
         )
+        index_info = None
+        if build_index and has_html:
+            index_info = rebuild_html_catalog(output_dir)
+            _log(f"离线书架已更新：{index_info['index_path']}（共收录 {index_info['count']} 串）")
         return {
             "thread_id": thread_id,
             "title": fin.get("title"),
             "original_replies": orig_count,
             "kept_replies": len(fin.get("Replies", [])),
             "files": files,
+            "index": index_info,
         }
 
     def download_batch(
@@ -283,6 +335,7 @@ class DownloadService:
         filter_auto: bool = False,
         filter_smart: bool = False,
         manual_reviewer=None,
+        build_index: bool = False,
         output_root: str = ".tmp",
         log_cb=None,
         progress_cb=None,
@@ -317,15 +370,25 @@ class DownloadService:
                     )
                 folder_name = sanitize_folder_name(preview_src, max_length=80)
                 thread_dir = os.path.join(batch_dir, f"{tid}_{folder_name}")
+                has_html = any(f in formats for f in ("html", "html_online", "html_local"))
+                idx_href = (
+                    os.path.relpath(os.path.join(output_root, "index.html"), thread_dir).replace("\\", "/")
+                    if (build_index and has_html) else ""
+                )
                 self.export_thread(
                     fin, tid, client, formats,
-                    md_path_type=md_path_type, output_dir=thread_dir,
+                    md_path_type=md_path_type, output_dir=thread_dir, index_href=idx_href,
                 )
                 success += 1
                 _log(f"[{idx}/{total}] No.{tid} 下载成功")
             except Exception as e:
                 failed.append({"id": tid, "error": str(e)})
                 _log(f"[{idx}/{total}] No.{tid} 失败: {e}")
+
+        index_info = None
+        if build_index and any(f in formats for f in ("html", "html_online", "html_local")):
+            index_info = rebuild_html_catalog(output_root)
+            _log(f"离线书架已更新：{index_info['index_path']}（共收录 {index_info['count']} 串）")
 
         if progress_cb:
             progress_cb(total, total, f"批量下载完成：成功 {success}，失败 {len(failed)}")
@@ -335,7 +398,128 @@ class DownloadService:
             "total": total,
             "success": success,
             "failed": failed,
+            "index": index_info,
         }
+
+    def rebuild_archive_index(self, root_dir: str = ".tmp") -> dict:
+        return rebuild_html_catalog(root_dir)
+
+    @staticmethod
+    def _safe_archive_path(root_dir: str, rel_path: str) -> str:
+        abs_root = os.path.abspath(root_dir)
+        norm = str(rel_path or "").replace("\\", "/").lstrip("/")
+        if not norm:
+            raise ValueError("无效的文件路径")
+        target = os.path.abspath(os.path.join(abs_root, norm))
+        if os.path.commonpath([abs_root, target]) != abs_root:
+            raise ValueError(f"非法路径（越界访问）: {rel_path}")
+        return target
+
+    def list_archive_shelf(self, root_dir: str = ".tmp") -> dict:
+        info = rebuild_html_catalog(root_dir)
+        abs_root = os.path.abspath(root_dir)
+        html_root = os.path.join(abs_root, "html")
+        categories = ["单串归档"]
+        seen = set(categories)
+        if os.path.isdir(html_root):
+            for entry in sorted(os.listdir(html_root)):
+                full = os.path.join(html_root, entry)
+                if os.path.isdir(full) and not entry.endswith("_files") and not entry.startswith("."):
+                    if entry not in seen:
+                        categories.append(entry)
+                        seen.add(entry)
+        for item in info["items"]:
+            grp = item.get("group") or "单串归档"
+            if grp not in seen:
+                categories.append(grp)
+                seen.add(grp)
+        return {
+            "index_path": info["index_path"],
+            "count": info["count"],
+            "categories": categories,
+            "items": info["items"],
+        }
+
+    def create_archive_category(self, name: str, root_dir: str = ".tmp") -> dict:
+        raw = str(name or "").strip()
+        if not raw:
+            raise ValueError("分类名称不能为空")
+        clean = sanitize_folder_name(raw, max_length=60)
+        if clean in ("单串归档", "html", "未命名") or clean.endswith("_files") or clean.startswith("."):
+            raise ValueError(f"不支持使用保留名称作为分类: {raw}")
+        target_dir = os.path.join(os.path.abspath(root_dir), "html", clean)
+        mkdir(target_dir)
+        shelf = self.list_archive_shelf(root_dir)
+        return {"category": clean, "shelf": shelf}
+
+    def move_archive_items(self, rel_paths: list, target_category: str, root_dir: str = ".tmp") -> dict:
+        abs_root = os.path.abspath(root_dir)
+        cat = str(target_category or "").strip()
+        if not cat or cat == "单串归档":
+            dst_dir = os.path.join(abs_root, "html")
+        else:
+            clean = sanitize_folder_name(cat, max_length=60)
+            if clean.endswith("_files") or clean.startswith("."):
+                raise ValueError(f"非法目标分类: {cat}")
+            dst_dir = os.path.join(abs_root, "html", clean)
+        mkdir(dst_dir)
+
+        moved, skipped, errors = 0, 0, []
+        for rp in rel_paths or []:
+            try:
+                src_file = self._safe_archive_path(abs_root, rp)
+                if not os.path.isfile(src_file) or not src_file.lower().endswith(".html"):
+                    skipped += 1
+                    continue
+                if os.path.abspath(os.path.dirname(src_file)) == os.path.abspath(dst_dir):
+                    skipped += 1
+                    continue
+
+                fname = os.path.basename(src_file)
+                stem, ext = os.path.splitext(fname)
+                dst_file = os.path.join(dst_dir, fname)
+                if os.path.exists(dst_file):
+                    n = 2
+                    while os.path.exists(os.path.join(dst_dir, f"{stem}_{n}{ext}")):
+                        n += 1
+                    dst_file = os.path.join(dst_dir, f"{stem}_{n}{ext}")
+
+                # 若存在配套 *_files 本地图片目录，一并迁移
+                src_assets = os.path.join(os.path.dirname(src_file), f"{stem}_files")
+                dst_stem = os.path.splitext(os.path.basename(dst_file))[0]
+                if os.path.isdir(src_assets):
+                    dst_assets = os.path.join(dst_dir, f"{dst_stem}_files")
+                    if not os.path.exists(dst_assets):
+                        shutil.move(src_assets, dst_assets)
+                shutil.move(src_file, dst_file)
+                moved += 1
+            except Exception as e:
+                errors.append({"path": rp, "error": str(e)})
+
+        shelf = self.list_archive_shelf(root_dir)
+        return {"moved": moved, "skipped": skipped, "errors": errors, "shelf": shelf}
+
+    def delete_archive_items(self, rel_paths: list, root_dir: str = ".tmp") -> dict:
+        abs_root = os.path.abspath(root_dir)
+        deleted, errors = 0, []
+        for rp in rel_paths or []:
+            try:
+                src_file = self._safe_archive_path(abs_root, rp)
+                if not os.path.isfile(src_file) or not src_file.lower().endswith(".html"):
+                    continue
+                if os.path.abspath(src_file) == os.path.abspath(os.path.join(abs_root, "index.html")):
+                    continue
+                stem = os.path.splitext(os.path.basename(src_file))[0]
+                assets_dir = os.path.join(os.path.dirname(src_file), f"{stem}_files")
+                os.remove(src_file)
+                if os.path.isdir(assets_dir):
+                    shutil.rmtree(assets_dir, ignore_errors=True)
+                deleted += 1
+            except Exception as e:
+                errors.append({"path": rp, "error": str(e)})
+
+        shelf = self.list_archive_shelf(root_dir)
+        return {"deleted": deleted, "errors": errors, "shelf": shelf}
 
     def migrate_subscriptions(
         self,

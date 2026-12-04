@@ -19,6 +19,9 @@ from src.service import DownloadService
 FORMAT_ALIAS = {
     "txt": "txt",
     "epub": "epub",
+    "html": "html_online",
+    "html_online": "html_online",
+    "html_local": "html_local",
     "md": "md_online",
     "md_online": "md_online",
     "md_local": "md_local",
@@ -32,7 +35,7 @@ def parse_formats(raw: str) -> list:
         if not key:
             continue
         if key not in FORMAT_ALIAS:
-            raise ValueError(f"不支持的输出格式: {key}（可选: txt, epub, md, md_local）")
+            raise ValueError(f"不支持的输出格式: {key}（可选: txt, epub, html, html_local, md, md_local）")
         mapped = FORMAT_ALIAS[key]
         if mapped not in out:
             out.append(mapped)
@@ -78,6 +81,7 @@ def cmd_dl(args, svc: DownloadService):
         filter_auto=f_auto,
         filter_smart=f_smart,
         extra_po_hashes=args.extra_po,
+        build_index=args.index,
         output_dir=args.out,
         log_cb=print,
     )
@@ -132,6 +136,7 @@ def cmd_sub(args, svc: DownloadService):
             md_path_type="absolute" if args.abs else "relative",
             filter_auto=f_auto,
             filter_smart=f_smart,
+            build_index=args.index,
             output_root=args.out,
             log_cb=print,
         )
@@ -185,9 +190,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     pd = sub.add_parser("dl", help="下载单个串")
     pd.add_argument("target", help="串 ID 或完整网址")
-    pd.add_argument("-f", "--format", default="txt", help="导出格式，逗号分隔: txt,epub,md,md_local")
+    pd.add_argument("-f", "--format", default="txt", help="导出格式，逗号分隔: txt,epub,html,html_local,md,md_local")
     pd.add_argument("--po", action="store_true", help="只下载 PO 的回复")
     pd.add_argument("--extra-po", default="", help="额外 PO 饼干（逗号/空格分隔），填写后自动拉取全串按多 PO 白名单过滤")
+    pd.add_argument("--index", action="store_true", help="导出 HTML 后自动更新离线书架首页 (index.html)")
     pd.add_argument("-t", "--title", default="", help="自定义标题")
     pd.add_argument("--filter", default="", help="内容过滤，逗号分隔: auto,smart")
     pd.add_argument("--abs", action="store_true", help="Markdown 本地图使用绝对路径")
@@ -203,8 +209,9 @@ def build_parser() -> argparse.ArgumentParser:
     ps_dl.add_argument("--uuid", default="", help="订阅 UUID")
     ps_dl.add_argument("--all", action="store_true", help="下载全部订阅串")
     ps_dl.add_argument("--ids", default="", help="指定串 ID，逗号分隔")
-    ps_dl.add_argument("-f", "--format", default="txt", help="导出格式: txt,epub,md,md_local")
+    ps_dl.add_argument("-f", "--format", default="txt", help="导出格式: txt,epub,html,html_local,md,md_local")
     ps_dl.add_argument("--po", action="store_true", help="只下载 PO 回复")
+    ps_dl.add_argument("--index", action="store_true", help="导出 HTML 后自动更新离线书架首页 (index.html)")
     ps_dl.add_argument("--filter", default="", help="内容过滤: auto,smart")
     ps_dl.add_argument("--abs", action="store_true", help="Markdown 本地图使用绝对路径")
     ps_dl.add_argument("-o", "--out", default=".tmp", help="输出根目录（默认 .tmp）")
@@ -218,6 +225,9 @@ def build_parser() -> argparse.ArgumentParser:
     pw = sub.add_parser("words", help="管理无意义过滤词汇表")
     pw.add_argument("action", choices=["list", "add", "rm", "reset"])
     pw.add_argument("word", nargs="?", default="")
+
+    pi = sub.add_parser("index", help="扫描并重建离线 X岛 书架首页 (index.html)")
+    pi.add_argument("-o", "--out", default=".tmp", help="归档根目录（默认 .tmp）")
 
     return p
 
@@ -235,6 +245,9 @@ def main():
             cmd_sub(args, svc)
         elif args.cmd == "words":
             cmd_words(args, svc)
+        elif args.cmd == "index":
+            info = svc.rebuild_archive_index(args.out)
+            print(f"[完成] 离线书架已重建（共 {info['count']} 串）-> {info['index_path']}")
     except Exception as e:
         print(f"[错误] {e}")
         sys.exit(1)

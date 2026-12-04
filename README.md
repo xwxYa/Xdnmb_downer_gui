@@ -8,8 +8,9 @@ X岛匿名版串归档与订阅管理工具，提供桌面端与轻量命令行�
 
 ## 核心特性
 
-- **多格式导出**：支持 TXT、EPUB、Markdown，同时导出在线与本地 Markdown 不互相覆盖。
-- **双下载模式**：支持下载所有回复或只看 PO，内置增量分页缓存。
+- **多格式导出**：支持 TXT、EPUB、Markdown 与 **X岛风格 HTML**（在线图 / 本地图均不互相覆盖）；HTML 版内置按页动态渲染（防万楼卡顿）、章节目录、串内搜索、点击看原图、安科骰子还原、夜间模式与跨页 `>>No.` 悬浮预览。
+- **双下载模式 & 多 PO 白名单**：支持下载所有回复或只看 PO，内置增量分页缓存；支持填写额外 PO 饼干，轻松解决错饼/碎饼续更或跑团多人合写漏楼问题。
+- **离线书架 & 分类管理**：导出 HTML 时可选生成仿 X岛 综合线的离线书架首页（`.tmp/index.html`），支持桌面端新建分类、连带本地图批量搬家与删除，也可直接手动拖拽 `.tmp/html/` 子文件夹并一键刷新同步。
 - **智能内容过滤**：自动过滤短回复（≤25字且无图）、无意义词汇过滤（支持自定义词汇表持久化，英文忽略大小写）、GUI 弹窗逐条手动审核。
 - **订阅批量下载 & 迁移**：支持实时关键词搜索、全选/反选/分页勾选、批量应用过滤规则、跨 UUID 迁移自动去重且保留源订阅。
 
@@ -45,13 +46,17 @@ python app.py
 python cli.py cookie set "PHPSESSID=xxx; userhash=yyy"
 python cli.py cookie show
 
-# 单串下载（支持串号或完整链接）
-python cli.py dl 51340998 -f txt,epub,md,md_local --po --filter auto,smart -t "自定义标题"
+# 单串下载（支持串号或完整链接；支持多 PO 白名单与离线书架）
+python cli.py dl 51340998 -f txt,epub,html,md_local --po --filter auto,smart -t "自定义标题"
+python cli.py dl 51340998 -f html_local --extra-po "AbC1234,XyZ5678" --index
 
 # 订阅列表 / 批量下载 / 订阅迁移
 python cli.py sub list --uuid YOUR_UUID
-python cli.py sub dl --uuid YOUR_UUID --all -f epub,md_local --filter auto,smart
+python cli.py sub dl --uuid YOUR_UUID --all -f html,epub --filter auto,smart --index
 python cli.py sub migrate --from OLD_UUID --to NEW_UUID --all
+
+# 重建离线 X岛 书架首页（手动增删或整理 .tmp/html/ 后随时刷新）
+python cli.py index
 
 # 管理无意义过滤词汇表
 python cli.py words list

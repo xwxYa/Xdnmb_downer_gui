@@ -11,7 +11,7 @@ from app import app
 from cli import build_parser, parse_formats
 from src.api import Xdnmb, XdnmbException, parse_thread_id, parse_cookie_fields
 from src.config import ConfigStore
-from src.exporter import Epub, Markdown, TXT
+from src.exporter import Epub, HtmlExporter, Markdown, TXT, rebuild_html_catalog
 from src.filter import ContentFilter
 from src.network import Network, Header
 from src.service import DownloadService, filter_replies_by_po_hashes, parse_extra_po_hashes
@@ -227,6 +227,169 @@ class TestCoreFixes(unittest.TestCase):
         parser = build_parser()
         args = parser.parse_args(["dl", "67837728", "--po", "--extra-po", "AltPO22,CoAuthor3"])
         self.assertEqual(args.extra_po, "AltPO22,CoAuthor3")
+
+    def test_xdao_html_exporter(self):
+        self.assertEqual(parse_formats("html,html_local,txt"), ["html_online", "html_local", "txt"])
+        with tempfile.TemporaryDirectory() as tmp:
+            h = HtmlExporter("测试HTML串", 67837728, "https://www.nmbxd1.com/t/67837728", output_dir=tmp)
+            h.set_po_hashes(["MainPO1", "AltPO22"])
+            h.set_main_post({
+                "id": 67837728,
+                "title": "测试HTML串",
+                "name": "主楼作者",
+                "now": "2026-01-10(六)22:01:01",
+                "user_hash": "MainPO1",
+                "content": '开头<br />\n<font color="#789922">&gt;绿字引用</font><br />\n颜值<b>8</b><small>[1,10]</small><br />\n[h]隐藏剧透[/h]<script>alert(1)</script>',
+            })
+            h.add_reply({
+                "id": 67837762,
+                "title": "无标题",
+                "name": "无名氏",
+                "now": "2026-01-10(六)22:03:35",
+                "user_hash": "AltPO22",
+                "img": "2026-01-10/demo",
+                "ext": ".png",
+                "content": '<font color="#789922">&gt;&gt;No.67837728</font><br />\n错饼续更',
+            })
+            h.add_reply({
+                "id": 67838394,
+                "title": "无标题",
+                "name": "无名氏",
+                "now": "2026-01-10(六)23:12:40",
+                "user_hash": "Passer1",
+                "content": "催更",
+            })
+            out = h.finish()
+            self.assertTrue(os.path.exists(out))
+            with open(out, "r", encoding="utf-8") as f:
+                doc = f.read()
+            self.assertIn("#ffffee", doc)
+            self.assertIn("#f0e0d6", doc)
+            self.assertIn('id="h-pager-top"', doc)
+            self.assertIn('id="h-pager-bottom"', doc)
+            self.assertIn('id="h-page-size"', doc)
+            self.assertIn('<span class="h-quote">&gt;绿字引用</span>', doc)
+            self.assertIn('<b class="h-dice-val">8</b><small class="h-dice-range">[1,10]</small>', doc)
+            self.assertIn('<span class="h-hidden-text">隐藏剧透</span>', doc)
+            self.assertIn('id="h-thread-data"', doc)
+            self.assertIn('name="xdnmb-archive"', doc)
+            self.assertIn('"is_po": true', doc)
+            self.assertIn('"is_po": false', doc)
+            self.assertIn('"img": "2026-01-10/demo"', doc)
+            self.assertIn('href=\\"#no-67837728\\"', doc)
+            self.assertNotIn("<script>alert(1)</script>", doc)
+
+    def test_html_local_images_and_catalog_self_healing(self):
+        fake_net = MagicMock()
+        fake_resp = MagicMock()
+        fake_resp.status_code = 200
+        fake_resp.content = b"\x89PNG\r\n\x1a\nfakeimg"
+        fake_net.get.return_value = fake_resp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. 根目录导出一个本地图 HTML（带返回首页链接）
+            h1 = HtmlExporter(
+                "本地图测试串", 10001, "https://www.nmbxd1.com/t/10001",
+                output_dir=tmp, mode="local", filename_suffix="_local", index_href="./index.html",
+            )
+            h1.plugin(fake_net)
+            h1.set_main_post({
+                "id": 10001, "title": "本地图测试串", "user_hash": "PO1",
+                "img": "2026-12-04/pic1", "ext": ".png", "content": "主楼图",
+            })
+            p1 = h1.finish()
+            self.assertTrue(os.path.exists(p1))
+            local_img = os.path.join(tmp, "本地图测试串_local_files", "images", "2026-12-04_pic1.png")
+            self.assertTrue(os.path.exists(local_img))
+            with open(p1, "r", encoding="utf-8") as f:
+                body1 = f.read()
+            self.assertIn("← X岛离线书架", body1)
+            self.assertIn("2026-12-04_pic1.png", body1)
+
+            # 2. 子目录导出第二个在线图 HTML（模拟批量下载子目录）
+            sub_dir = os.path.join(tmp, "订阅_2026-12-04")
+            h2 = HtmlExporter(
+                "子目录串", 10002, "https://www.nmbxd1.com/t/10002",
+                output_dir=sub_dir, mode="online", index_href="../index.html",
+            )
+            h2.set_main_post({"id": 10002, "title": "子目录串", "user_hash": "PO2", "content": "子目录正文"})
+            p2 = h2.finish()
+
+            # 3. 首次重建离线书架应收录 2 串
+            info = rebuild_html_catalog(tmp)
+            self.assertEqual(info["count"], 2)
+            self.assertTrue(os.path.exists(info["index_path"]))
+            with open(info["catalog_path"], "r", encoding="utf-8") as f:
+                cat_js = f.read()
+            self.assertIn("本地图测试串", cat_js)
+            self.assertIn("子目录串", cat_js)
+            self.assertIn("订阅_2026-12-04", cat_js)
+
+            # 4. 手动删除第二个 HTML 后再次重建，死链应自动消失（自愈）
+            os.remove(p2)
+            info2 = rebuild_html_catalog(tmp)
+            self.assertEqual(info2["count"], 1)
+            with open(info2["catalog_path"], "r", encoding="utf-8") as f:
+                cat_js2 = f.read()
+            self.assertNotIn("子目录串", cat_js2)
+
+        parser = build_parser()
+        args = parser.parse_args(["dl", "10001", "-f", "html_local", "--index"])
+        self.assertTrue(args.index)
+        idx_args = parser.parse_args(["index", "-o", ".tmp"])
+        self.assertEqual(idx_args.cmd, "index")
+
+    def test_archive_shelf_category_move_delete_and_security(self):
+        fake_net = MagicMock()
+        fake_resp = MagicMock()
+        fake_resp.status_code = 200
+        fake_resp.content = b"\x89PNG\r\n\x1a\nimgdata"
+        fake_net.get.return_value = fake_resp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = DownloadService(ConfigStore("test_shelf", conf_path=tmp))
+            html_dir = os.path.join(tmp, "html")
+            h = HtmlExporter(
+                "可搬家串", 20001, "https://www.nmbxd1.com/t/20001",
+                output_dir=html_dir, mode="local",
+            )
+            h.plugin(fake_net)
+            h.set_main_post({
+                "id": 20001, "title": "可搬家串", "user_hash": "PO1",
+                "img": "2026-12-04/move_pic", "ext": ".png", "content": "带图正文",
+            })
+            h.finish()
+
+            # 1. 新建空分类，应立即可见
+            created = svc.create_archive_category("安科", root_dir=tmp)
+            self.assertEqual(created["category"], "安科")
+            self.assertIn("安科", created["shelf"]["categories"])
+            self.assertEqual(created["shelf"]["count"], 1)
+
+            # 2. 移动带本地图串到“安科”，HTML 与 *_files 必须一起搬家
+            rel_path = created["shelf"]["items"][0]["relPath"]
+            moved = svc.move_archive_items([rel_path], "安科", root_dir=tmp)
+            self.assertEqual(moved["moved"], 1)
+            self.assertEqual(moved["shelf"]["items"][0]["group"], "安科")
+            self.assertTrue(os.path.exists(os.path.join(tmp, "html", "安科", "可搬家串.html")))
+            self.assertTrue(os.path.isdir(os.path.join(tmp, "html", "安科", "可搬家串_files")))
+            self.assertFalse(os.path.exists(os.path.join(tmp, "html", "可搬家串.html")))
+
+            # 3. 路径穿越攻击必须被拦截
+            with self.assertRaises(ValueError):
+                svc._safe_archive_path(tmp, "../../etc/passwd")
+
+            # 4. 删除串时必须顺手清掉配套 *_files 孤儿目录
+            new_rel = moved["shelf"]["items"][0]["relPath"]
+            deleted = svc.delete_archive_items([new_rel], root_dir=tmp)
+            self.assertEqual(deleted["deleted"], 1)
+            self.assertEqual(deleted["shelf"]["count"], 0)
+            self.assertFalse(os.path.exists(os.path.join(tmp, "html", "安科", "可搬家串_files")))
+
+        client = TestClient(app)
+        r_list = client.get("/api/archive/list")
+        self.assertEqual(r_list.status_code, 200)
+        self.assertIn("categories", r_list.json())
 
 
 if __name__ == "__main__":

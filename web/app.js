@@ -5,6 +5,7 @@ const state = {
   filters: { auto: false, smart: false, manual: false },
   batch: { items: [], selected: new Set(), page: 1, pageSize: 25, query: "" },
   mig: { items: [], selected: new Set(), page: 1, pageSize: 25, query: "" },
+  archive: { items: [], categories: ["单串归档"], selected: new Set(), category: "all", query: "" },
   review: null,
 };
 
@@ -54,6 +55,7 @@ function initNavAndTheme() {
       const target = btn.dataset.page;
       $$(".nav-item").forEach((b) => b.classList.toggle("active", b === btn));
       $$(".page").forEach((p) => p.classList.toggle("active", p.id === `page-${target}`));
+      if (target === "archive") loadArchiveShelf(false);
     });
   });
 
@@ -365,6 +367,15 @@ function initActions() {
     }
   });
 
+  $("#btn-open-archive")?.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/open-archive", { method: "POST" });
+      toast(`离线书架已刷新（共 ${res.count} 串）`, "ok");
+    } catch (e) {
+      toast(e.message, "err");
+    }
+  });
+
   $("#btn-clear-log").addEventListener("click", () => ($("#log-box").textContent = ""));
 
   $("#btn-single-start").addEventListener("click", async () => {
@@ -383,6 +394,7 @@ function initActions() {
           filter_auto: state.filters.auto,
           filter_smart: state.filters.smart,
           filter_manual: state.filters.manual,
+          build_index: Boolean($("#single-build-index")?.checked),
         }),
       });
     } catch (e) {
@@ -437,6 +449,7 @@ function initActions() {
           filter_auto: state.filters.auto,
           filter_smart: state.filters.smart,
           filter_manual: state.filters.manual,
+          build_index: Boolean($("#batch-build-index")?.checked),
         }),
       });
     } catch (e) {
@@ -571,6 +584,207 @@ function initDesktopWindowControls() {
   }
 }
 
+// ==================== 离线书架管理 ====================
+
+function applyArchiveShelfData(data) {
+  state.archive.items = data.items || [];
+  state.archive.categories = data.categories || ["单串归档"];
+  const validPaths = new Set(state.archive.items.map((it) => it.relPath));
+  state.archive.selected.forEach((p) => {
+    if (!validPaths.has(p)) state.archive.selected.delete(p);
+  });
+
+  const filterSel = $("#archive-cat-filter");
+  if (filterSel) {
+    const prev = state.archive.category;
+    filterSel.innerHTML =
+      `<option value="all">全部分类 (${state.archive.items.length})</option>` +
+      state.archive.categories
+        .map((c) => {
+          const cnt = state.archive.items.filter((i) => i.group === c).length;
+          return `<option value="${escapeHtml(c)}">${escapeHtml(c)} (${cnt})</option>`;
+        })
+        .join("");
+    filterSel.value = prev === "all" || state.archive.categories.includes(prev) ? prev : "all";
+    state.archive.category = filterSel.value;
+  }
+
+  const moveSel = $("#archive-move-target");
+  if (moveSel) {
+    const prevMove = moveSel.value;
+    const movableCats = state.archive.categories.filter((c) => !c.startsWith("订阅_"));
+    moveSel.innerHTML = movableCats
+      .map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`)
+      .join("");
+    if (prevMove && movableCats.includes(prevMove)) moveSel.value = prevMove;
+  }
+
+  renderArchiveList();
+}
+
+function getFilteredArchiveItems() {
+  const q = state.archive.query.trim().toLowerCase();
+  const cat = state.archive.category;
+  return state.archive.items.filter((it) => {
+    if (cat !== "all" && it.group !== cat) return false;
+    if (q) {
+      const hay = `${it.title || ""} No.${it.threadId} ${it.uid || ""} ${it.preview || ""} ${it.group || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderArchiveList() {
+  const listEl = $("#archive-list");
+  const moveBtn = $("#btn-archive-move");
+  const filtered = getFilteredArchiveItems();
+  $("#archive-status").textContent = `共收录 ${state.archive.items.length} 串 · 当前筛选 ${filtered.length} 串 · 已选 ${state.archive.selected.size} 串`;
+  moveBtn.textContent = `移动选中 (${state.archive.selected.size})`;
+
+  if (!filtered.length) {
+    listEl.innerHTML = `<div class="empty-state">${
+      state.archive.items.length ? "没有匹配的离线归档串" : "暂无离线 HTML 归档，可先在单串或批量页勾选导出 HTML"
+    }</div>`;
+    return;
+  }
+
+  listEl.innerHTML = "";
+  filtered.forEach((item) => {
+    const rp = item.relPath;
+    const checked = state.archive.selected.has(rp);
+    const modeTag = item.mode === "local" ? "本地图" : "在线图";
+    const row = document.createElement("div");
+    row.className = `thread-item ${checked ? "selected" : ""}`;
+    row.innerHTML = `
+      <input type="checkbox" ${checked ? "checked" : ""} />
+      <div class="thread-body">
+        <div class="thread-top">
+          <div class="thread-title"><span class="thread-id">No.${item.threadId}</span>${escapeHtml(item.title || "无标题")}</div>
+          <div class="thread-time">${escapeHtml(item.group)} · ${modeTag} · ${item.replyCount} 回复</div>
+        </div>
+        <div class="thread-preview">${escapeHtml(item.preview || "(无正文摘要)")}</div>
+      </div>
+    `;
+    const cb = row.querySelector("input");
+    const toggle = (val) => {
+      if (val) state.archive.selected.add(rp);
+      else state.archive.selected.delete(rp);
+      cb.checked = val;
+      row.classList.toggle("selected", val);
+      $("#archive-status").textContent = `共收录 ${state.archive.items.length} 串 · 当前筛选 ${filtered.length} 串 · 已选 ${state.archive.selected.size} 串`;
+      moveBtn.textContent = `移动选中 (${state.archive.selected.size})`;
+    };
+    row.addEventListener("click", (e) => {
+      if (e.target !== cb) toggle(!cb.checked);
+    });
+    cb.addEventListener("change", () => toggle(cb.checked));
+    listEl.appendChild(row);
+  });
+}
+
+async function loadArchiveShelf(showToast = false) {
+  try {
+    const res = await api("/api/archive/list");
+    applyArchiveShelfData(res);
+    if (showToast) toast(`书架已刷新（共 ${res.count} 串）`, "ok");
+  } catch (e) {
+    toast("加载书架失败：" + e.message, "err");
+  }
+}
+
+function initArchivePage() {
+  $("#btn-archive-refresh")?.addEventListener("click", () => loadArchiveShelf(true));
+  $("#btn-archive-open")?.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/open-archive", { method: "POST" });
+      toast(`已在浏览器打开离线书架（共 ${res.count} 串）`, "ok");
+    } catch (e) {
+      toast(e.message, "err");
+    }
+  });
+
+  $("#btn-archive-new-cat")?.addEventListener("click", async () => {
+    const inp = $("#archive-new-cat");
+    const name = inp.value.trim();
+    if (!name) return toast("请输入新分类名称", "err");
+    try {
+      const res = await api("/api/archive/category", {
+        method: "POST",
+        body: JSON.stringify({ name }),
+      });
+      inp.value = "";
+      applyArchiveShelfData(res.shelf);
+      $("#archive-move-target").value = res.category;
+      toast(`已创建分类「${res.category}」`, "ok");
+    } catch (e) {
+      toast(e.message, "err");
+    }
+  });
+
+  $("#archive-cat-filter")?.addEventListener("change", (e) => {
+    state.archive.category = e.target.value;
+    renderArchiveList();
+  });
+
+  $("#archive-search")?.addEventListener("input", (e) => {
+    state.archive.query = e.target.value;
+    renderArchiveList();
+  });
+
+  $("#archive-sel-all")?.addEventListener("click", () => {
+    getFilteredArchiveItems().forEach((it) => state.archive.selected.add(it.relPath));
+    renderArchiveList();
+  });
+  $("#archive-sel-inv")?.addEventListener("click", () => {
+    getFilteredArchiveItems().forEach((it) => {
+      if (state.archive.selected.has(it.relPath)) state.archive.selected.delete(it.relPath);
+      else state.archive.selected.add(it.relPath);
+    });
+    renderArchiveList();
+  });
+  $("#archive-sel-clr")?.addEventListener("click", () => {
+    state.archive.selected.clear();
+    renderArchiveList();
+  });
+
+  $("#btn-archive-move")?.addEventListener("click", async () => {
+    const rel_paths = Array.from(state.archive.selected);
+    if (!rel_paths.length) return toast("请先勾选要移动的串", "err");
+    const target_category = $("#archive-move-target").value || "单串归档";
+    try {
+      const res = await api("/api/archive/move", {
+        method: "POST",
+        body: JSON.stringify({ rel_paths, target_category }),
+      });
+      state.archive.selected.clear();
+      applyArchiveShelfData(res.shelf);
+      toast(`已移动 ${res.moved} 串到「${target_category}」` + (res.skipped ? `（跳过 ${res.skipped}）` : ""), "ok");
+    } catch (e) {
+      toast(e.message, "err");
+    }
+  });
+
+  $("#btn-archive-delete")?.addEventListener("click", async () => {
+    const rel_paths = Array.from(state.archive.selected);
+    if (!rel_paths.length) return toast("请先勾选要删除的串", "err");
+    if (!window.confirm(`确定删除选中的 ${rel_paths.length} 个离线串及其本地配图吗？此操作不可撤销。`)) {
+      return;
+    }
+    try {
+      const res = await api("/api/archive/delete", {
+        method: "POST",
+        body: JSON.stringify({ rel_paths }),
+      });
+      state.archive.selected.clear();
+      applyArchiveShelfData(res.shelf);
+      toast(`已删除 ${res.deleted} 串并同步刷新书架`, "ok");
+    } catch (e) {
+      toast(e.message, "err");
+    }
+  });
+}
+
 // ==================== 启动初始化 ====================
 
 async function boot() {
@@ -579,6 +793,7 @@ async function boot() {
   initSyncedControls();
   bindListControls("batch");
   bindListControls("mig");
+  initArchivePage();
   initModals();
   initActions();
   initSSE();
