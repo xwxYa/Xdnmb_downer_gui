@@ -86,6 +86,21 @@ class DownloadService:
             self.conf.save()
         return uuid
 
+    def get_output_dir(self) -> str:
+        return self.conf.get_output_dir(".tmp")
+
+    def save_output_dir(self, raw_path: str) -> str:
+        cleaned = str(raw_path or "").strip().strip('"').strip("'")
+        if not cleaned or cleaned in (".", "./.tmp", ".\\.tmp", ".tmp"):
+            cleaned = ".tmp"
+        if os.path.isfile(cleaned):
+            raise ValueError("目标路径是一个已存在的文件，请选择文件夹路径")
+        try:
+            os.makedirs(cleaned, exist_ok=True)
+        except Exception as e:
+            raise ValueError(f"无法创建或访问该目录: {e}") from e
+        return self.conf.set_output_dir(cleaned)
+
     def apply_filters(self, replies, auto=False, smart=False, manual_reviewer=None, log_cb=None):
         def _log(msg):
             if log_cb:

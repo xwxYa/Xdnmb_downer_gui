@@ -5,7 +5,9 @@ const state = {
   filters: { auto: false, smart: false, manual: false },
   batch: { items: [], selected: new Set(), page: 1, pageSize: 25, query: "" },
   mig: { items: [], selected: new Set(), page: 1, pageSize: 25, query: "" },
-  archive: { items: [], categories: ["单串归档"], selected: new Set(), category: "all", query: "" },
+  archive: { items: [], categories: ["单串归档"], selected: new Set(), category: "all", query: "", dedupe: false },
+  outputDir: ".tmp",
+  outputDirAbs: "",
   review: null,
 };
 
@@ -622,10 +624,29 @@ function applyArchiveShelfData(data) {
   renderArchiveList();
 }
 
+function updateOutputDirUI(dir, absPath) {
+  state.outputDir = dir || ".tmp";
+  state.outputDirAbs = absPath || "";
+  const badge = $("#sidebar-output-dir");
+  if (badge) {
+    const shortName = state.outputDir === ".tmp"
+      ? ".tmp"
+      : state.outputDir.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || state.outputDir;
+    badge.textContent = shortName;
+    const btn = $("#btn-open-output");
+    if (btn && state.outputDirAbs) btn.title = state.outputDirAbs;
+  }
+  const inp = $("#output-dir-input");
+  if (inp) {
+    inp.value = state.outputDir;
+    if (state.outputDirAbs) inp.title = state.outputDirAbs;
+  }
+}
+
 function getFilteredArchiveItems() {
   const q = state.archive.query.trim().toLowerCase();
   const cat = state.archive.category;
-  return state.archive.items.filter((it) => {
+  const matched = state.archive.items.filter((it) => {
     if (cat !== "all" && it.group !== cat) return false;
     if (q) {
       const hay = `${it.title || ""} No.${it.threadId} ${it.uid || ""} ${it.preview || ""} ${it.group || ""}`.toLowerCase();
@@ -633,13 +654,43 @@ function getFilteredArchiveItems() {
     }
     return true;
   });
+
+  const latestByThread = new Map();
+  const countByThread = new Map();
+  matched.forEach((it) => {
+    const key = String(it.threadId || it.relPath);
+    countByThread.set(key, (countByThread.get(key) || 0) + 1);
+    const cur = latestByThread.get(key);
+    if (
+      !cur ||
+      (it.mtime || 0) > (cur.mtime || 0) ||
+      ((it.mtime || 0) === (cur.mtime || 0) && (it.replyCount || 0) > (cur.replyCount || 0))
+    ) {
+      latestByThread.set(key, it);
+    }
+  });
+
+  const annotated = matched.map((it) => {
+    const key = String(it.threadId || it.relPath);
+    const isLatest = latestByThread.get(key) === it;
+    const dupTotal = countByThread.get(key) || 1;
+    return { ...it, _isOlder: !isLatest, _olderCount: isLatest ? dupTotal - 1 : 0 };
+  });
+
+  return state.archive.dedupe ? annotated.filter((it) => !it._isOlder) : annotated;
 }
 
 function renderArchiveList() {
   const listEl = $("#archive-list");
   const moveBtn = $("#btn-archive-move");
   const filtered = getFilteredArchiveItems();
-  $("#archive-status").textContent = `共收录 ${state.archive.items.length} 串 · 当前筛选 ${filtered.length} 串 · 已选 ${state.archive.selected.size} 串`;
+  const collapsed = state.archive.dedupe
+    ? filtered.reduce((sum, it) => sum + (it._olderCount || 0), 0)
+    : 0;
+  const statusText = `共收录 ${state.archive.items.length} 串 · 当前显示 ${filtered.length} 串`
+    + (collapsed > 0 ? `（已折叠 ${collapsed} 份旧快照）` : "")
+    + ` · 已选 ${state.archive.selected.size} 串`;
+  $("#archive-status").textContent = statusText;
   moveBtn.textContent = `移动选中 (${state.archive.selected.size})`;
 
   if (!filtered.length) {
@@ -654,6 +705,11 @@ function renderArchiveList() {
     const rp = item.relPath;
     const checked = state.archive.selected.has(rp);
     const modeTag = item.mode === "local" ? "本地图" : "在线图";
+    const dupBadge = item._isOlder
+      ? ' · <span style="color:#c44536;font-weight:600;">旧快照</span>'
+      : (state.archive.dedupe && item._olderCount > 0
+        ? ` · 折叠 ${item._olderCount} 旧快照`
+        : "");
     const row = document.createElement("div");
     row.className = `thread-item ${checked ? "selected" : ""}`;
     row.innerHTML = `
@@ -661,7 +717,7 @@ function renderArchiveList() {
       <div class="thread-body">
         <div class="thread-top">
           <div class="thread-title"><span class="thread-id">No.${item.threadId}</span>${escapeHtml(item.title || "无标题")}</div>
-          <div class="thread-time">${escapeHtml(item.group)} · ${modeTag} · ${item.replyCount} 回复</div>
+          <div class="thread-time">${escapeHtml(item.group)} · ${modeTag} · ${item.replyCount} 回复${dupBadge}</div>
         </div>
         <div class="thread-preview">${escapeHtml(item.preview || "(无正文摘要)")}</div>
       </div>
@@ -672,7 +728,9 @@ function renderArchiveList() {
       else state.archive.selected.delete(rp);
       cb.checked = val;
       row.classList.toggle("selected", val);
-      $("#archive-status").textContent = `共收录 ${state.archive.items.length} 串 · 当前筛选 ${filtered.length} 串 · 已选 ${state.archive.selected.size} 串`;
+      $("#archive-status").textContent = `共收录 ${state.archive.items.length} 串 · 当前显示 ${filtered.length} 串`
+        + (collapsed > 0 ? `（已折叠 ${collapsed} 份旧快照）` : "")
+        + ` · 已选 ${state.archive.selected.size} 串`;
       moveBtn.textContent = `移动选中 (${state.archive.selected.size})`;
     };
     row.addEventListener("click", (e) => {
@@ -686,6 +744,7 @@ function renderArchiveList() {
 async function loadArchiveShelf(showToast = false) {
   try {
     const res = await api("/api/archive/list");
+    if (res.output_dir) updateOutputDirUI(res.output_dir, res.output_dir_abs);
     applyArchiveShelfData(res);
     if (showToast) toast(`书架已刷新（共 ${res.count} 串）`, "ok");
   } catch (e) {
@@ -693,7 +752,54 @@ async function loadArchiveShelf(showToast = false) {
   }
 }
 
+async function saveOutputDirAndRefresh(targetPath) {
+  try {
+    const res = await api("/api/output-dir", {
+      method: "POST",
+      body: JSON.stringify({ output_dir: targetPath }),
+    });
+    updateOutputDirUI(res.output_dir, res.output_dir_abs);
+    state.archive.selected.clear();
+    await loadArchiveShelf(false);
+    toast(`输出与书架根目录已切换为：${res.output_dir_abs}`, "ok");
+  } catch (e) {
+    toast(e.message, "err");
+  }
+}
+
 function initArchivePage() {
+  $("#btn-output-browse")?.addEventListener("click", async () => {
+    const bridge = window.pywebview && window.pywebview.api;
+    if (bridge && typeof bridge.choose_output_dir === "function") {
+      try {
+        const picked = await bridge.choose_output_dir();
+        if (picked) {
+          $("#output-dir-input").value = picked;
+          await saveOutputDirAndRefresh(picked);
+        }
+      } catch (e) {
+        toast("选择目录失败：" + e.message, "err");
+      }
+    } else {
+      toast("浏览器调试模式请直接输入或粘贴目录路径后点击「应用路径」", "ok");
+      $("#output-dir-input")?.focus();
+    }
+  });
+
+  $("#btn-output-save")?.addEventListener("click", async () => {
+    const val = ($("#output-dir-input")?.value || "").trim();
+    await saveOutputDirAndRefresh(val || ".tmp");
+  });
+
+  $("#btn-output-reset")?.addEventListener("click", async () => {
+    await saveOutputDirAndRefresh(".tmp");
+  });
+
+  $("#archive-dedupe")?.addEventListener("change", (e) => {
+    state.archive.dedupe = !!e.target.checked;
+    renderArchiveList();
+  });
+
   $("#btn-archive-refresh")?.addEventListener("click", () => loadArchiveShelf(true));
   $("#btn-archive-open")?.addEventListener("click", async () => {
     try {
@@ -809,6 +915,7 @@ async function boot() {
     }
     updateCookieDot();
     if (data.uuid) $("#batch-uuid").value = data.uuid;
+    updateOutputDirUI(data.output_dir || ".tmp", data.output_dir_abs || "");
   } catch (e) {
     toast("初始化状态失败：" + e.message, "err");
   }

@@ -58,3 +58,17 @@ class ConfigStore:
     def save(self):
         with open(self.F, "w", encoding="utf-8") as f:
             self.CONF.write(f)
+
+    def get_output_dir(self, default=".tmp"):
+        val, _ = self.load("Settings", "output_dir")
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+        return default
+
+    def set_output_dir(self, path):
+        cleaned = str(path or "").strip()
+        if not cleaned:
+            cleaned = ".tmp"
+        self.add("Settings", "output_dir", cleaned)
+        self.save()
+        return cleaned

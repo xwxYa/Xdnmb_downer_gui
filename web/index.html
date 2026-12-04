@@ -53,7 +53,7 @@
           打开离线书架 (index.html)
         </button>
         <button id="btn-open-output" class="btn btn-ghost full-width">
-          打开输出目录 (.tmp)
+          打开输出目录 (<span id="sidebar-output-dir">.tmp</span>)
         </button>
         <div class="theme-block">
           <span class="muted-label">外观主题</span>
@@ -318,8 +318,15 @@
           </div>
 
           <div class="card">
+            <div class="row-gap" style="margin-bottom:10px">
+              <span class="muted-label" style="white-space:nowrap;">输出/书架根目录：</span>
+              <input id="output-dir-input" class="input flex-1" type="text" placeholder="默认 .tmp（可输入或选择任意磁盘/网盘同步路径）" />
+              <button id="btn-output-browse" class="btn btn-ghost">选择文件夹</button>
+              <button id="btn-output-save" class="btn btn-ink">应用路径</button>
+              <button id="btn-output-reset" class="btn btn-ghost">恢复默认</button>
+            </div>
             <div class="row-gap">
-              <input id="archive-new-cat" class="input flex-1" type="text" placeholder="输入新分类名称（将在 .tmp/html/ 下新建对应目录，如：安科、跑团）" />
+              <input id="archive-new-cat" class="input flex-1" type="text" placeholder="输入新分类名称（将在当前根目录的 html/ 下新建对应目录，如：安科、跑团）" />
               <button id="btn-archive-new-cat" class="btn btn-ink">新建分类</button>
               <button id="btn-archive-refresh" class="btn btn-ghost">刷新扫描</button>
               <button id="btn-archive-open" class="btn btn-ghost">浏览器打开书架</button>
@@ -328,6 +335,10 @@
               <span class="muted-label">分类筛选：</span>
               <select id="archive-cat-filter" class="input input-sm" style="width:auto;min-width:130px;"></select>
               <input id="archive-search" class="input input-sm search-box" type="text" placeholder="按标题 / 串号 / 饼干 / 摘要筛选..." />
+              <label class="pill-check" style="margin-left:auto;" title="同一串号仅显示最新导出的一份，隐藏其余旧快照">
+                <input id="archive-dedupe" type="checkbox" />
+                <span>同串仅看最新版</span>
+              </label>
             </div>
           </div>
 

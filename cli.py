@@ -9,6 +9,7 @@ Xdnmb 简洁命令行工具
   python cli.py sub migrate --from OLD_UUID --to NEW_UUID --all
 """
 import argparse
+import os
 import sys
 
 from src.api import Xdnmb
@@ -82,7 +83,7 @@ def cmd_dl(args, svc: DownloadService):
         filter_smart=f_smart,
         extra_po_hashes=args.extra_po,
         build_index=args.index,
-        output_dir=args.out,
+        output_dir=args.out.strip() or svc.get_output_dir(),
         log_cb=print,
     )
     print(f"[完成] No.{res['thread_id']}《{res['title']}》保留 {res['kept_replies']}/{res['original_replies']} 条回复")
@@ -137,7 +138,7 @@ def cmd_sub(args, svc: DownloadService):
             filter_auto=f_auto,
             filter_smart=f_smart,
             build_index=args.index,
-            output_root=args.out,
+            output_root=args.out.strip() or svc.get_output_dir(),
             log_cb=print,
         )
         print(f"[完成] 成功 {res['success']}/{res['total']}，失败 {len(res['failed'])}，目录：{res['output_dir']}")
@@ -179,6 +180,21 @@ def cmd_words(args, _svc: DownloadService):
         print("[完成] 词汇表已恢复默认")
 
 
+def cmd_output(args, svc: DownloadService):
+    if args.action == "show":
+        cur = svc.get_output_dir()
+        print(f"当前默认输出与书架根目录: {cur} ({os.path.abspath(cur)})")
+    elif args.action == "set":
+        if not args.path.strip():
+            print("[错误] 请提供目标目录路径，例如: xdnmb output set \"D:\\XdnmbArchive\"")
+            sys.exit(1)
+        saved = svc.save_output_dir(args.path)
+        print(f"[完成] 默认输出与书架根目录已更新为: {saved} ({os.path.abspath(saved)})")
+    elif args.action == "reset":
+        saved = svc.save_output_dir(".tmp")
+        print(f"[完成] 已恢复默认输出目录: {saved} ({os.path.abspath(saved)})")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="xdnmb", description="Xdnmb 简洁命令行下载器")
     p.add_argument("-c", "--cookie", default="", help="临时指定 Cookie（默认读取已保存配置）")
@@ -197,7 +213,7 @@ def build_parser() -> argparse.ArgumentParser:
     pd.add_argument("-t", "--title", default="", help="自定义标题")
     pd.add_argument("--filter", default="", help="内容过滤，逗号分隔: auto,smart")
     pd.add_argument("--abs", action="store_true", help="Markdown 本地图使用绝对路径")
-    pd.add_argument("-o", "--out", default=".tmp", help="输出目录（默认 .tmp）")
+    pd.add_argument("-o", "--out", default="", help="输出目录（默认读取已配置的 output_dir，未配置时为 .tmp）")
 
     ps = sub.add_parser("sub", help="订阅列表、批量下载与迁移")
     ps_sub = ps.add_subparsers(dest="sub_cmd", required=True)
@@ -214,7 +230,7 @@ def build_parser() -> argparse.ArgumentParser:
     ps_dl.add_argument("--index", action="store_true", help="导出 HTML 后自动更新离线书架首页 (index.html)")
     ps_dl.add_argument("--filter", default="", help="内容过滤: auto,smart")
     ps_dl.add_argument("--abs", action="store_true", help="Markdown 本地图使用绝对路径")
-    ps_dl.add_argument("-o", "--out", default=".tmp", help="输出根目录（默认 .tmp）")
+    ps_dl.add_argument("-o", "--out", default="", help="输出根目录（默认读取已配置的 output_dir，未配置时为 .tmp）")
 
     ps_mig = ps_sub.add_parser("migrate", help="迁移订阅到新 UUID（自动去重）")
     ps_mig.add_argument("--from", dest="src", required=True, help="源 UUID")
@@ -227,7 +243,11 @@ def build_parser() -> argparse.ArgumentParser:
     pw.add_argument("word", nargs="?", default="")
 
     pi = sub.add_parser("index", help="扫描并重建离线 X岛 书架首页 (index.html)")
-    pi.add_argument("-o", "--out", default=".tmp", help="归档根目录（默认 .tmp）")
+    pi.add_argument("-o", "--out", default="", help="归档根目录（默认读取已配置的 output_dir，未配置时为 .tmp）")
+
+    po = sub.add_parser("output", help="查看、设置或重置默认输出与书架根目录（与 GUI 共享）")
+    po.add_argument("action", choices=["show", "set", "reset"])
+    po.add_argument("path", nargs="?", default="")
 
     return p
 
@@ -246,8 +266,11 @@ def main():
         elif args.cmd == "words":
             cmd_words(args, svc)
         elif args.cmd == "index":
-            info = svc.rebuild_archive_index(args.out)
+            root_dir = args.out.strip() or svc.get_output_dir()
+            info = svc.rebuild_archive_index(root_dir)
             print(f"[完成] 离线书架已重建（共 {info['count']} 串）-> {info['index_path']}")
+        elif args.cmd == "output":
+            cmd_output(args, svc)
     except Exception as e:
         print(f"[错误] {e}")
         sys.exit(1)

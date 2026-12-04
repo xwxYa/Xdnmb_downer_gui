@@ -491,6 +491,16 @@ a:hover { color: #059; text-decoration: underline; }
 }
 .h-toggle-btn:hover { background: #e8cfc0; }
 .h-toggle-btn.active { background: #cc1105; color: #fff; border-color: #cc1105; }
+mark.h-search-hl {
+  background: #ffe57f;
+  color: #2b1900;
+  padding: 0 2px;
+  border-radius: 2px;
+}
+html.dark mark.h-search-hl {
+  background: #7c5a10;
+  color: #fff3c4;
+}
 
 .h-page-title {
   max-width: 1200px;
@@ -979,6 +989,50 @@ html.dark .h-footer { border-top-color: #3a3632; color: #9b9288; }
     }, 30);
   }
 
+  function clearSearchHighlight(rootEl) {
+    if (!rootEl) return;
+    var marks = rootEl.querySelectorAll('mark.h-search-hl');
+    marks.forEach(function(m) {
+      var parent = m.parentNode;
+      if (!parent) return;
+      parent.replaceChild(document.createTextNode(m.textContent || ''), m);
+      parent.normalize();
+    });
+  }
+
+  function applySearchHighlight(rootEl, q) {
+    if (!rootEl || !q) return;
+    var needle = q.toLowerCase();
+    var needleLen = needle.length;
+    if (!needleLen) return;
+    var walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT, null);
+    var nodes = [];
+    var n;
+    while ((n = walker.nextNode())) {
+      if (!n.nodeValue || !n.nodeValue.trim()) continue;
+      var p = n.parentNode;
+      if (!p || p.nodeName === 'SCRIPT' || p.nodeName === 'STYLE' || p.nodeName === 'MARK') continue;
+      if (n.nodeValue.toLowerCase().indexOf(needle) !== -1) nodes.push(n);
+    }
+    nodes.forEach(function(textNode) {
+      var text = textNode.nodeValue;
+      var lower = text.toLowerCase();
+      var frag = document.createDocumentFragment();
+      var pos = 0;
+      var hit;
+      while ((hit = lower.indexOf(needle, pos)) !== -1) {
+        if (hit > pos) frag.appendChild(document.createTextNode(text.slice(pos, hit)));
+        var mark = document.createElement('mark');
+        mark.className = 'h-search-hl';
+        mark.textContent = text.slice(hit, hit + needleLen);
+        frag.appendChild(mark);
+        pos = hit + needleLen;
+      }
+      if (pos < text.length) frag.appendChild(document.createTextNode(text.slice(pos)));
+      if (textNode.parentNode) textNode.parentNode.replaceChild(frag, textNode);
+    });
+  }
+
   function renderPage() {
     var totalPages = getTotalPages();
     if (currentPage < 1) currentPage = 1;
@@ -992,6 +1046,13 @@ html.dark .h-footer { border-top-color: #3a3632; color: #9b9288; }
       listEl.innerHTML = '<div class="h-empty-tip">没有符合当前筛选条件的回复</div>';
     } else {
       listEl.innerHTML = slice.map(renderReplyRow).join('');
+    }
+
+    var mainEl = document.querySelector('.h-threads-item-main');
+    clearSearchHighlight(mainEl);
+    if (searchQuery) {
+      applySearchHighlight(mainEl, searchQuery);
+      applySearchHighlight(listEl, searchQuery);
     }
 
     if (countEl) {
@@ -1124,6 +1185,16 @@ html.dark .h-footer { border-top-color: #3a3632; color: #9b9288; }
     });
   });
 
+  var dedupeBtn = document.getElementById('btn-dedupe');
+  if (dedupeBtn) {
+    dedupeBtn.addEventListener('click', function() {
+      dedupeLatest = !dedupeLatest;
+      dedupeBtn.classList.toggle('active', dedupeLatest);
+      dedupeBtn.textContent = dedupeLatest ? '同串去重：开' : '同串去重：关';
+      page = 1;
+      renderList();
+    });
+  }
   var darkBtn = document.getElementById('btn-dark');
   if (darkBtn) {
     darkBtn.addEventListener('click', function() {
@@ -1671,6 +1742,33 @@ a:hover { color: #059; text-decoration: underline; }
 .h-input:focus { border-color: #cc1105; }
 .h-btn { background: #f0e0d6; cursor: pointer; }
 .h-btn:hover { background: #e8cfc0; }
+.h-btn.active { background: #cc1105; color: #fff; border-color: #cc1105; }
+.older-wrap { margin-top: 8px; padding-top: 6px; border-top: 1px dashed #d9bfb7; }
+.older-toggle {
+  border: 1px solid #d9bfb7;
+  background: #ffffee;
+  color: #800000;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+.older-toggle:hover { background: #f8ebd8; }
+.older-list { margin-top: 6px; display: none; flex-direction: column; gap: 4px; }
+.older-list.open { display: flex; }
+.older-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  padding: 4px 8px;
+  background: rgba(255, 255, 238, 0.72);
+  border-radius: 2px;
+}
+html.dark .older-wrap { border-top-color: #3a3632; }
+html.dark .older-toggle { background: #262320; color: #e2d4c8; border-color: #4a433d; }
+html.dark .older-row { background: rgba(34, 31, 29, 0.7); }
 
 .thread-card {
   display: flex;
@@ -1781,6 +1879,7 @@ html.dark .p-btn.active { background: #cc1105; color: #fff; border-color: #cc110
         <option value="replies">按回复数</option>
         <option value="id">按串号</option>
       </select>
+      <button id="btn-dedupe" class="h-btn" type="button" title="同一串号仅显示最新版，折叠其余旧快照">同串去重：关</button>
       <button id="btn-dark" class="h-btn" type="button">夜间模式</button>
     </div>
   </div>
@@ -1795,6 +1894,7 @@ html.dark .p-btn.active { background: #cc1105; color: #fff; border-color: #cc110
   var filterKey = 'all';
   var query = '';
   var sortBy = 'mtime';
+  var dedupeLatest = false;
   var page = 1;
   var pageSize = 20;
 
@@ -1858,7 +1958,28 @@ html.dark .p-btn.active { background: #cc1105; color: #fff; border-color: #cc110
       if (sortBy === 'id') return Number(b.threadId) - Number(a.threadId);
       return b.mtime - a.mtime;
     });
-    return res;
+    if (!dedupeLatest) return res;
+    var groups = {};
+    res.forEach(function(it) {
+      var key = String(it.threadId || it.href);
+      if (!groups[key]) groups[key] = [];
+      groups[key].push(it);
+    });
+    var deduped = [];
+    Object.keys(groups).forEach(function(key) {
+      var arr = groups[key].slice().sort(function(a, b) {
+        if ((b.mtime || 0) !== (a.mtime || 0)) return (b.mtime || 0) - (a.mtime || 0);
+        return (b.replyCount || 0) - (a.replyCount || 0);
+      });
+      var primary = Object.assign({}, arr[0], { _older: arr.slice(1) });
+      deduped.push(primary);
+    });
+    deduped.sort(function(a, b) {
+      if (sortBy === 'replies') return b.replyCount - a.replyCount;
+      if (sortBy === 'id') return Number(b.threadId) - Number(a.threadId);
+      return b.mtime - a.mtime;
+    });
+    return deduped;
   }
 
   function renderList() {
@@ -1867,18 +1988,37 @@ html.dark .p-btn.active { background: #cc1105; color: #fff; border-color: #cc110
     if (page > totalPages) page = totalPages;
     var slice = list.slice((page - 1) * pageSize, page * pageSize);
 
-    document.getElementById('stat-text').textContent = '共 ' + list.length + ' 串 · 第 ' + page + '/' + totalPages + ' 页';
+    var collapsedCount = dedupeLatest ? list.reduce(function(sum, it) { return sum + (it._older ? it._older.length : 0); }, 0) : 0;
+    document.getElementById('stat-text').textContent = '共 ' + list.length + ' 串'
+      + (collapsedCount > 0 ? ('（已折叠 ' + collapsedCount + ' 份旧快照）') : '')
+      + ' · 第 ' + page + '/' + totalPages + ' 页';
     var box = document.getElementById('list');
     if (!slice.length) {
       box.innerHTML = '<div class="empty">还没有匹配的离线串归档（请确认已解压完整文件夹，或在下载器中勾选导出 HTML）</div>';
     } else {
-      box.innerHTML = slice.map(function(it) {
+      box.innerHTML = slice.map(function(it, idx) {
         var thumb = it.coverImg
           ? '<a href="' + it.href + '"><img class="thread-thumb" src="' + esc(it.coverImg) + '" loading="lazy" alt="封面" /></a>'
           : '';
         var modeTag = it.mode === 'local'
           ? '<span class="thread-tag local">本地图</span>'
           : '<span class="thread-tag">在线图</span>';
+        var olderHtml = '';
+        if (it._older && it._older.length) {
+          var oid = 'older-' + page + '-' + idx;
+          olderHtml = '<div class="older-wrap">'
+            + '<button type="button" class="older-toggle" data-target="' + oid + '">折叠了 ' + it._older.length + ' 份旧快照 ▾</button>'
+            + '<div id="' + oid + '" class="older-list">'
+            + it._older.map(function(o) {
+                return '<div class="older-row">'
+                  + '<a href="' + o.href + '">' + esc(o.title) + '</a>'
+                  + '<span class="thread-tag">' + esc(o.group) + '</span>'
+                  + '<span>回复：' + o.replyCount + '</span>'
+                  + (o.exportedAt ? '<span>归档于：' + esc(o.exportedAt) + '</span>' : '')
+                  + '</div>';
+              }).join('')
+            + '</div></div>';
+        }
         return '<article class="thread-card">' + thumb
           + '<div class="thread-main">'
           + '<div class="thread-head">'
@@ -1893,8 +2033,16 @@ html.dark .p-btn.active { background: #cc1105; color: #fff; border-color: #cc110
           + '<span>回复：' + it.replyCount + '（PO：' + it.poCount + '）</span>'
           + (it.createdAt ? '<span>原串时间：' + esc(it.createdAt) + '</span>' : '')
           + (it.exportedAt ? '<span>归档于：' + esc(it.exportedAt) + '</span>' : '')
-          + '</div></div></article>';
+          + '</div>' + olderHtml + '</div></article>';
       }).join('');
+      box.querySelectorAll('.older-toggle').forEach(function(btn) {
+        btn.addEventListener('click', function() {
+          var target = document.getElementById(btn.dataset.target);
+          if (!target) return;
+          var opened = target.classList.toggle('open');
+          btn.textContent = btn.textContent.replace(/[▾▴]/, opened ? '▴' : '▾');
+        });
+      });
     }
 
     var pager = document.getElementById('pager');
@@ -1938,6 +2086,16 @@ html.dark .p-btn.active { background: #cc1105; color: #fff; border-color: #cc110
     page = 1;
     renderList();
   });
+  var dedupeBtn = document.getElementById('btn-dedupe');
+  if (dedupeBtn) {
+    dedupeBtn.addEventListener('click', function() {
+      dedupeLatest = !dedupeLatest;
+      dedupeBtn.classList.toggle('active', dedupeLatest);
+      dedupeBtn.textContent = dedupeLatest ? '同串去重：开' : '同串去重：关';
+      page = 1;
+      renderList();
+    });
+  }
   var darkBtn = document.getElementById('btn-dark');
   darkBtn.addEventListener('click', function() {
     var d = document.documentElement.classList.toggle('dark');

@@ -409,6 +409,83 @@ class TestCoreFixes(unittest.TestCase):
             self.assertNotIn("---\n\n\n\n---", content)
             self.assertEqual(content.count("\n---\n"), 2)
 
+    def test_html_search_highlight_and_shelf_dedupe_markup(self):
+        from src.exporter import HtmlExporter, rebuild_html_catalog
+
+        with tempfile.TemporaryDirectory() as tmp:
+            html_dir = os.path.join(tmp, "html")
+            h = HtmlExporter(
+                "高亮去重测试",
+                777001,
+                "https://www.nmbxd1.com/t/777001",
+                output_dir=html_dir,
+            )
+            h.set_main_post({"id": 777001, "title": "高亮去重测试", "user_hash": "PO1", "now": "2026-12-04", "content": "主楼关键词测试"})
+            h.add_reply({"id": 777002, "user_hash": "PO1", "now": "2026-12-04", "content": "回复关键词测试"})
+            html_path = h.finish()
+            with open(html_path, encoding="utf-8") as f:
+                html_body = f.read()
+            self.assertIn("mark.h-search-hl", html_body)
+            self.assertIn("applySearchHighlight", html_body)
+
+            cat = rebuild_html_catalog(tmp)
+            with open(cat["index_path"], encoding="utf-8") as f:
+                idx_body = f.read()
+            self.assertIn('id="btn-dedupe"', idx_body)
+            self.assertIn("dedupeLatest", idx_body)
+            self.assertIn("older-toggle", idx_body)
+
+    def test_custom_output_dir_service_api_and_cli(self):
+        from fastapi.testclient import TestClient
+        import app as app_module
+        import cli
+        from src.config import ConfigStore
+        from src.service import DownloadService
+
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = ConfigStore("test_out", conf_path=tmp)
+            svc = DownloadService(conf=conf)
+            self.assertEqual(svc.get_output_dir(), ".tmp")
+
+            custom = os.path.join(tmp, "my_archive")
+            saved = svc.save_output_dir(custom)
+            self.assertEqual(saved, custom)
+            self.assertTrue(os.path.isdir(custom))
+            self.assertEqual(svc.get_output_dir(), custom)
+
+            # 文件路径应被拒绝
+            bad_file = os.path.join(tmp, "not_a_dir.txt")
+            with open(bad_file, "w", encoding="utf-8") as f:
+                f.write("x")
+            with self.assertRaises(ValueError):
+                svc.save_output_dir(bad_file)
+
+            # 恢复默认
+            self.assertEqual(svc.save_output_dir(""), ".tmp")
+
+            # CLI 参数解析校验
+            parser = cli.build_parser()
+            a_show = parser.parse_args(["output", "show"])
+            self.assertEqual((a_show.cmd, a_show.action), ("output", "show"))
+            a_set = parser.parse_args(["output", "set", custom])
+            self.assertEqual((a_set.cmd, a_set.action, a_set.path), ("output", "set", custom))
+            a_dl = parser.parse_args(["dl", "69888796", "-f", "html"])
+            self.assertEqual(a_dl.out, "")
+
+            # FastAPI /api/output-dir 路由（隔离 service 实例不污染真实配置）
+            orig_service = app_module.service
+            try:
+                app_module.service = svc
+                client = TestClient(app_module.app)
+                r1 = client.post("/api/output-dir", json={"output_dir": custom})
+                self.assertEqual(r1.status_code, 200)
+                self.assertEqual(r1.json()["output_dir"], custom)
+                r2 = client.get("/api/state")
+                self.assertEqual(r2.status_code, 200)
+                self.assertEqual(r2.json()["output_dir"], custom)
+            finally:
+                app_module.service = orig_service
+
 
 if __name__ == "__main__":
     unittest.main()

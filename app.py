@@ -166,6 +166,10 @@ class ArchiveDeleteReq(BaseModel):
     rel_paths: List[str]
 
 
+class OutputDirReq(BaseModel):
+    output_dir: str = ".tmp"
+
+
 # ==================== API 路由 ====================
 
 @app.get("/")
@@ -180,13 +184,27 @@ def app_icon():
 
 @app.get("/api/state")
 def get_state():
+    out_dir = service.get_output_dir()
     return {
         "cookie": service.get_saved_cookie(),
         "uuid": service.get_saved_uuid(),
+        "output_dir": out_dir,
+        "output_dir_abs": os.path.abspath(out_dir),
         "words": ContentFilter.get_meaningless_words(),
         "busy": dict(hub.busy),
         "guides": {"cookie": COOKIE_GUIDE, "uuid": UUID_GUIDE},
     }
+
+
+@app.post("/api/output-dir")
+def save_output_dir(req: OutputDirReq):
+    try:
+        saved = service.save_output_dir(req.output_dir)
+        abs_path = os.path.abspath(saved)
+        hub.log(f"输出与书架根目录已更新为：{abs_path}")
+        return {"ok": True, "output_dir": saved, "output_dir_abs": abs_path}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.post("/api/cookie")
@@ -220,7 +238,7 @@ def reset_words():
 
 @app.post("/api/open-output")
 def open_output():
-    out_dir = os.path.abspath(".tmp")
+    out_dir = os.path.abspath(service.get_output_dir())
     mkdir(out_dir)
     try:
         if sys.platform == "win32":
@@ -237,7 +255,8 @@ def open_output():
 @app.post("/api/open-archive")
 def open_archive_index():
     try:
-        info = service.rebuild_archive_index(".tmp")
+        out_root = service.get_output_dir()
+        info = service.rebuild_archive_index(out_root)
         index_path = info["index_path"]
         hub.log(f"离线书架已刷新（共 {info['count']} 串）：{index_path}")
         if sys.platform == "win32":
@@ -254,7 +273,8 @@ def open_archive_index():
 @app.get("/api/archive/list")
 def list_archive():
     try:
-        return {"ok": True, **service.list_archive_shelf(".tmp")}
+        out_root = service.get_output_dir()
+        return {"ok": True, "output_dir": out_root, "output_dir_abs": os.path.abspath(out_root), **service.list_archive_shelf(out_root)}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -262,7 +282,7 @@ def list_archive():
 @app.post("/api/archive/category")
 def create_archive_category(req: ArchiveCategoryReq):
     try:
-        res = service.create_archive_category(req.name, ".tmp")
+        res = service.create_archive_category(req.name, service.get_output_dir())
         hub.log(f"新建书架分类：{res['category']}")
         return {"ok": True, **res}
     except ValueError as e:
@@ -276,7 +296,7 @@ def move_archive_items(req: ArchiveMoveReq):
     if not req.rel_paths:
         raise HTTPException(status_code=400, detail="请先勾选要移动的串")
     try:
-        res = service.move_archive_items(req.rel_paths, req.target_category, ".tmp")
+        res = service.move_archive_items(req.rel_paths, req.target_category, service.get_output_dir())
         hub.log(f"书架迁移：已移动 {res['moved']} 串到「{req.target_category or '单串归档'}」")
         return {"ok": True, **res}
     except ValueError as e:
@@ -290,7 +310,7 @@ def delete_archive_items(req: ArchiveDeleteReq):
     if not req.rel_paths:
         raise HTTPException(status_code=400, detail="请先勾选要删除的串")
     try:
-        res = service.delete_archive_items(req.rel_paths, ".tmp")
+        res = service.delete_archive_items(req.rel_paths, service.get_output_dir())
         hub.log(f"书架清理：已删除 {res['deleted']} 串")
         return {"ok": True, **res}
     except Exception as e:
@@ -342,7 +362,7 @@ def start_single_download(req: SingleDownloadReq):
                 manual_reviewer=reviewer,
                 extra_po_hashes=req.extra_po,
                 build_index=req.build_index,
-                output_dir=".tmp",
+                output_dir=service.get_output_dir(),
                 log_cb=lambda m: hub.log(m, "single"),
             )
             hub.emit("task_done", {"task": "single", "ok": True, "result": res})
@@ -386,7 +406,7 @@ def start_batch_download(req: BatchDownloadReq):
                 filter_smart=req.filter_smart,
                 manual_reviewer=reviewer,
                 build_index=req.build_index,
-                output_root=".tmp",
+                output_root=service.get_output_dir(),
                 log_cb=lambda m: hub.log(m, "single"),
                 progress_cb=lambda cur, tot, msg: hub.emit(
                     "progress", {"task": "batch", "current": cur, "total": tot, "message": msg}
@@ -520,6 +540,26 @@ class WindowApi:
     def open_external(self, url: str):
         webbrowser.open(url)
 
+    def choose_output_dir(self):
+        if not self._window:
+            return ""
+        try:
+            import webview
+            dialog_type = getattr(getattr(webview, "FileDialog", None), "FOLDER", None)
+            if dialog_type is None:
+                dialog_type = getattr(webview, "FOLDER_DIALOG", 20)
+            init_dir = os.path.abspath(service.get_output_dir())
+            if not os.path.isdir(init_dir):
+                init_dir = os.getcwd()
+            chosen = self._window.create_file_dialog(dialog_type, directory=init_dir)
+            if isinstance(chosen, (list, tuple)) and chosen:
+                return str(chosen[0])
+            if isinstance(chosen, str):
+                return chosen
+        except Exception:
+            return ""
+        return ""
+
 
 def run_webview_shell(url: str, server: uvicorn.Server):
     import webview
@@ -554,7 +594,7 @@ def main():
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
     # 双模入口：如果带有 CLI 子命令或 -c/--cookie，直接转交给 cli.py（打包后的单文件 exe 同样支持 CLI）
-    cli_cmds = {"cookie", "dl", "sub", "words", "index"}
+    cli_cmds = {"cookie", "dl", "sub", "words", "index", "output"}
     if len(sys.argv) > 1 and (
         sys.argv[1] in cli_cmds
         or sys.argv[1] in ("-c", "--cookie")
