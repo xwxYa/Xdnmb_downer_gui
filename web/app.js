@@ -376,6 +376,7 @@ function initActions() {
           cookie: $("#cookie-input").value.trim(),
           thread_id: $("#single-id").value.trim(),
           custom_title: $("#single-title").value.trim(),
+          extra_po: $("#single-extra-po").value.trim(),
           formats,
           mode: state.mode,
           md_path_type: state.mdPathType,

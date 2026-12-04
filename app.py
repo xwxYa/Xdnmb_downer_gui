@@ -113,6 +113,7 @@ class SingleDownloadReq(BaseModel):
     cookie: str
     thread_id: str
     custom_title: str = ""
+    extra_po: str = ""
     formats: List[str]
     mode: str = "all"
     md_path_type: str = "relative"
@@ -261,6 +262,7 @@ def start_single_download(req: SingleDownloadReq):
                 filter_auto=req.filter_auto,
                 filter_smart=req.filter_smart,
                 manual_reviewer=reviewer,
+                extra_po_hashes=req.extra_po,
                 output_dir=".tmp",
                 log_cb=lambda m: hub.log(m, "single"),
             )

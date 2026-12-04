@@ -3,7 +3,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 import zipfile
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -14,6 +14,7 @@ from src.config import ConfigStore
 from src.exporter import Epub, Markdown, TXT
 from src.filter import ContentFilter
 from src.network import Network, Header
+from src.service import DownloadService, filter_replies_by_po_hashes, parse_extra_po_hashes
 
 
 class TestCoreFixes(unittest.TestCase):
@@ -173,6 +174,59 @@ class TestCoreFixes(unittest.TestCase):
             self.assertNotIn("&gt;", body)
             self.assertIn(">引用文字", body)
             self.assertNotIn("\n\n\n", body)
+
+    def test_multi_po_filter_and_cli_arg(self):
+        self.assertEqual(
+            parse_extra_po_hashes("PO:AbC1234，XyZ5678  AbC1234;po:MnO9999"),
+            ["AbC1234", "XyZ5678", "MnO9999"],
+        )
+
+        sample_thread = {
+            "id": 67837728,
+            "title": "多PO测试串",
+            "user_hash": "MainPO1",
+            "content": "主楼正文",
+            "Replies": [
+                {"id": 1, "user_hash": "MainPO1", "content": "主PO续更"},
+                {"id": 2, "user_hash": "Passer1", "content": "路人催更"},
+                {"id": 3, "user_hash": "AltPO22", "content": "错饼续更"},
+                {"id": 4, "user_hash": "altpo22", "content": "大小写不同的路人"},
+            ],
+        }
+        kept, whitelist = filter_replies_by_po_hashes(sample_thread, ["AltPO22"])
+        self.assertEqual(whitelist, ["MainPO1", "AltPO22"])
+        self.assertEqual([r["id"] for r in kept], [1, 3])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = DownloadService(ConfigStore("test_multi_po", conf_path=tmp))
+            with patch("src.service.Xdnmb") as mock_cls:
+                fake_client = MagicMock()
+                fake_client.get_with_cache.return_value = dict(sample_thread)
+                mock_cls.return_value = fake_client
+
+                res = svc.download_single(
+                    cookie="PHPSESSID=a; userhash=b",
+                    raw_id="67837728",
+                    formats=["txt"],
+                    mode="po",
+                    extra_po_hashes="PO:AltPO22",
+                    output_dir=tmp,
+                )
+
+                # 填写额外饼干时即使选了 mode="po" 也必须改走 client.all 拉取全串
+                fake_client.get_with_cache.assert_called_once_with(67837728, fake_client.all)
+                self.assertEqual(res["original_replies"], 4)
+                self.assertEqual(res["kept_replies"], 2)
+                with open(res["files"][0], "r", encoding="utf-8") as f:
+                    exported = f.read()
+                self.assertIn("主PO续更", exported)
+                self.assertIn("错饼续更", exported)
+                self.assertNotIn("路人催更", exported)
+                self.assertNotIn("大小写不同的路人", exported)
+
+        parser = build_parser()
+        args = parser.parse_args(["dl", "67837728", "--po", "--extra-po", "AltPO22,CoAuthor3"])
+        self.assertEqual(args.extra_po, "AltPO22,CoAuthor3")
 
 
 if __name__ == "__main__":

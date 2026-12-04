@@ -1,9 +1,52 @@
 import datetime
 import os
+import re
 from .api import Xdnmb, XdnmbException, normalize_cookie_header, parse_cookie_fields, parse_thread_id
 from .config import ConfigStore
 from .exporter import Epub, TXT, Markdown, mkdir, sanitize_folder_name
 from .filter import ContentFilter
+
+
+def parse_extra_po_hashes(raw) -> list:
+    """解析额外 PO 饼干列表（支持字符串或可迭代对象，按中英文逗号/分号/空白分隔，去重保序）"""
+    if not raw:
+        return []
+    if isinstance(raw, str):
+        tokens = re.split(r"[\s,，;；]+", raw.strip())
+    else:
+        tokens = []
+        for item in raw:
+            tokens.extend(re.split(r"[\s,，;；]+", str(item).strip()))
+
+    result = []
+    seen = set()
+    for token in tokens:
+        cleaned = re.sub(r"^po[:：]\s*", "", token.strip(), flags=re.IGNORECASE)
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            result.append(cleaned)
+    return result
+
+
+def filter_replies_by_po_hashes(fin: dict, extra_hashes: list):
+    """按主楼 user_hash + 额外饼干白名单过滤回复，返回 (过滤后回复列表, 生效白名单列表)"""
+    whitelist = []
+    seen = set()
+    main_hash = (fin.get("user_hash") or "").strip()
+    if main_hash:
+        whitelist.append(main_hash)
+        seen.add(main_hash)
+    for h in extra_hashes:
+        if h not in seen:
+            whitelist.append(h)
+            seen.add(h)
+
+    allowed = set(whitelist)
+    kept = [
+        r for r in fin.get("Replies", [])
+        if (r.get("user_hash") or "").strip() in allowed
+    ]
+    return kept, whitelist
 
 
 class DownloadService:
@@ -176,6 +219,7 @@ class DownloadService:
         filter_auto: bool = False,
         filter_smart: bool = False,
         manual_reviewer=None,
+        extra_po_hashes=None,
         output_dir: str = ".tmp",
         log_cb=None,
     ) -> dict:
@@ -185,8 +229,15 @@ class DownloadService:
 
         thread_id = parse_thread_id(raw_id)
         client = Xdnmb(cookie)
-        handler = client.po if mode == "po" else client.all
-        _log(f"拉取串 No.{thread_id}（模式：{'只看PO' if mode == 'po' else '所有回复'}）...")
+        extra_hashes = parse_extra_po_hashes(extra_po_hashes)
+        if extra_hashes:
+            handler = client.all
+            _log(
+                f"拉取串 No.{thread_id}（模式：多 PO 过滤，拉取全串；额外饼干：{', '.join(extra_hashes)}）..."
+            )
+        else:
+            handler = client.po if mode == "po" else client.all
+            _log(f"拉取串 No.{thread_id}（模式：{'只看PO' if mode == 'po' else '所有回复'}）...")
         fin = client.get_with_cache(thread_id, handler)
         if custom_title:
             fin["title"] = custom_title
@@ -194,6 +245,12 @@ class DownloadService:
 
         orig_count = len(fin.get("Replies", []))
         _log(f"获取完成：{orig_count} 条回复 | 标题：{fin.get('title')}")
+
+        if extra_hashes:
+            fin["Replies"], whitelist = filter_replies_by_po_hashes(fin, extra_hashes)
+            _log(
+                f"多 PO 过滤完成（白名单：{', '.join(whitelist)}）：保留 {len(fin['Replies'])}/{orig_count} 条回复"
+            )
 
         if filter_auto or filter_smart or manual_reviewer is not None:
             fin["Replies"] = self.apply_filters(

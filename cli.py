@@ -77,6 +77,7 @@ def cmd_dl(args, svc: DownloadService):
         md_path_type="absolute" if args.abs else "relative",
         filter_auto=f_auto,
         filter_smart=f_smart,
+        extra_po_hashes=args.extra_po,
         output_dir=args.out,
         log_cb=print,
     )
@@ -186,6 +187,7 @@ def build_parser() -> argparse.ArgumentParser:
     pd.add_argument("target", help="串 ID 或完整网址")
     pd.add_argument("-f", "--format", default="txt", help="导出格式，逗号分隔: txt,epub,md,md_local")
     pd.add_argument("--po", action="store_true", help="只下载 PO 的回复")
+    pd.add_argument("--extra-po", default="", help="额外 PO 饼干（逗号/空格分隔），填写后自动拉取全串按多 PO 白名单过滤")
     pd.add_argument("-t", "--title", default="", help="自定义标题")
     pd.add_argument("--filter", default="", help="内容过滤，逗号分隔: auto,smart")
     pd.add_argument("--abs", action="store_true", help="Markdown 本地图使用绝对路径")
