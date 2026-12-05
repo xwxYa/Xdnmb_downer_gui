@@ -46,11 +46,11 @@ python app.py
 python cli.py cookie set "PHPSESSID=xxx; userhash=yyy"
 python cli.py cookie show
 
-# 单串下载（支持串号或完整链接；支持多 PO 白名单与离线书架）
+# 单串下载（支持串号或完整链接；支持多 PO 白名单、离线书架与 --force 强制重拉）
 python cli.py dl 51340998 -f txt,epub,html,md_local --po --filter auto,smart -t "自定义标题"
-python cli.py dl 51340998 -f html_local --extra-po "AbC1234,XyZ5678" --index
+python cli.py dl 51340998 -f html_local --extra-po "AbC1234,XyZ5678" --index --force
 
-# 订阅列表 / 批量下载 / 订阅迁移
+# 订阅列表 / 批量下载（同样支持 --force 忽略分页缓存）/ 订阅迁移
 python cli.py sub list --uuid YOUR_UUID
 python cli.py sub dl --uuid YOUR_UUID --all -f html,epub --filter auto,smart --index
 python cli.py sub migrate --from OLD_UUID --to NEW_UUID --all
