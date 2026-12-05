@@ -66,6 +66,17 @@ class Network:
             verify = False
         return url, domain, verify
 
+    RETRY_GET_STATUS = {429, 500, 502, 503, 504}
+    RETRY_POST_STATUS = {429, 502, 503, 504}
+
+    @staticmethod
+    def _retry_delay(attempt: int, resp=None) -> float:
+        if resp is not None:
+            ra = resp.headers.get("Retry-After") if hasattr(resp, "headers") else None
+            if ra and str(ra).strip().isdigit():
+                return min(float(int(str(ra).strip())), 10.0)
+        return float(attempt + 1)
+
     def get(self, url, headers=False, noDefaultHeader=False, changeDefaultHeader=False, verify=True, **kwargs):
         h = self._build_headers(headers, noDefaultHeader, changeDefaultHeader)
         url, domain, verify = self._resolve_url_and_host(url, h, verify)
@@ -75,6 +86,11 @@ class Network:
         for attempt in range(self.max_retries):
             try:
                 r = self.s.get(url, headers=h, verify=verify, **kwargs)
+                if r.status_code in self.RETRY_GET_STATUS and attempt < self.max_retries - 1:
+                    delay = self._retry_delay(attempt, r)
+                    self.LOG.warn(f"[GET][RETRY]\t{r.status_code}\t{r.url}\t{domain}\tsleep={delay}s")
+                    time.sleep(delay)
+                    continue
                 self.LOG.info(f"[GET][INFO]\t{r.status_code}\t{r.url}\t{domain}")
                 return r
             except Exception as e:
@@ -107,6 +123,11 @@ class Network:
                     r = self.s.post(url, json=json, headers=h, verify=verify, **kwargs)
                 else:
                     r = self.s.post(url, data=data, headers=h, verify=verify, **kwargs)
+                if r.status_code in self.RETRY_POST_STATUS and attempt < self.max_retries - 1:
+                    delay = self._retry_delay(attempt, r)
+                    self.LOG.warn(f"[POST][RETRY]\t{r.status_code}\t{r.url}\t{domain}\tsleep={delay}s")
+                    time.sleep(delay)
+                    continue
                 self.LOG.info(f"[POST][INFO]\t{r.status_code}\t{r.url}\t{domain}")
                 return r
             except Exception as e:

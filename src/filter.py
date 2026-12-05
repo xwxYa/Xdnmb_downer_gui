@@ -1,3 +1,4 @@
+from html import unescape as html_unescape
 import json
 import os
 import re
@@ -52,6 +53,7 @@ class ContentFilter:
     def normalize_text(self, text):
         text = re.sub(r"<br\s*/?>", "", str(text or ""), flags=re.IGNORECASE)
         text = re.sub(r"<[^>]+>", "", text)
+        text = html_unescape(text)
         return re.sub(r"\s+", "", text)
 
     def is_short_reply(self, reply, max_length=25):
@@ -60,6 +62,8 @@ class ContentFilter:
         return len(content) <= max_length and not has_image
 
     def is_meaningless(self, reply):
+        if reply.get("img"):
+            return False
         content = self.normalize_text(reply.get("content", "")).lower()
         word_set = {w.lower() for w in self.MEANINGLESS_WORDS}
         return content in word_set

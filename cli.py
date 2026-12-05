@@ -61,10 +61,11 @@ def cmd_cookie(args, svc: DownloadService):
         c = svc.get_saved_cookie()
         print(c if c else "(尚未保存 Cookie)")
     elif args.action == "set":
-        if not args.value:
+        raw_val = " ".join(args.value).strip() if isinstance(args.value, list) else str(args.value or "").strip()
+        if not raw_val:
             print("[错误] 请提供 Cookie 字符串")
             sys.exit(1)
-        saved = svc.save_cookie(args.value)
+        saved = svc.save_cookie(raw_val)
         print(f"[完成] Cookie 已保存: {saved}")
 
 
@@ -204,7 +205,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pc = sub.add_parser("cookie", help="查看或保存 Cookie")
     pc.add_argument("action", choices=["show", "set"])
-    pc.add_argument("value", nargs="?", default="")
+    pc.add_argument("value", nargs="*", default=[])
 
     pd = sub.add_parser("dl", help="下载单个串")
     pd.add_argument("target", help="串 ID 或完整网址")
@@ -256,7 +257,30 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _ensure_safe_stdio():
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is None or not hasattr(stream, "reconfigure"):
+            continue
+        enc = (getattr(stream, "encoding", "") or "").lower().replace("_", "-")
+        try:
+            is_tty = bool(stream.isatty())
+        except Exception:
+            is_tty = False
+        try:
+            if is_tty or enc in ("utf-8", "utf8", "gbk", "cp936", "gb18030", "gb2312"):
+                stream.reconfigure(errors="replace")
+            else:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            try:
+                stream.reconfigure(errors="replace")
+            except Exception:
+                pass
+
+
 def main():
+    _ensure_safe_stdio()
     parser = build_parser()
     args = parser.parse_args()
     svc = DownloadService()

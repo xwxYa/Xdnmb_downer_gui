@@ -57,13 +57,18 @@ def parse_cookie_fields(raw_cookie: str):
 
 
 def parse_thread_id(raw: str) -> int:
-    """从纯数字或 X岛网址中提取串 ID"""
+    """从纯数字、No.xxxx 或 X岛网址中提取串 ID"""
     text = str(raw or "").strip()
     if "/t/" in text:
         m = re.search(r"/t/(\d+)", text)
         if not m:
             raise ValueError("无法从网址中提取串 ID")
         return int(m.group(1))
+    m_no = re.fullmatch(r"(?:>>)?\s*no\.?\s*(\d+)", text, flags=re.IGNORECASE)
+    if m_no:
+        return int(m_no.group(1))
+    if not text.isdigit():
+        raise ValueError(f"无效的串 ID 或网址: {raw}")
     return int(text)
 
 
@@ -73,22 +78,37 @@ class Xdnmb:
         self.s.changeHeader({"cookie": normalize_cookie_header(cookie)})
         self.err = None
 
+    def _get_json(self, url: str):
+        resp = self.s.get(url)
+        status = getattr(resp, "status_code", None)
+        if isinstance(status, int) and status != 200:
+            raise XdnmbException(f"接口请求失败（HTTP {status}），请稍后重试")
+        try:
+            return resp.json()
+        except Exception as e:
+            code_tip = f"HTTP {status}" if isinstance(status, int) else "未知状态"
+            raise XdnmbException(f"接口返回了非 JSON 内容（{code_tip}），可能遇到站点维护或限流") from e
+
     def po(self, id, page):
         url = f"https://api.nmb.best/Api/po/id/{id}/page/{page}"
-        r = self.s.get(url).json()
+        r = self._get_json(url)
         self.success(r)
+        if not isinstance(r, dict):
+            raise XdnmbException(f"接口返回异常数据: {r}")
         return self.remove_tips(r)
 
     def all(self, id, page):
         url = f"https://api.nmb.best/Api/thread/id/{id}/page/{page}"
-        r = self.s.get(url).json()
+        r = self._get_json(url)
         self.success(r)
+        if not isinstance(r, dict):
+            raise XdnmbException(f"接口返回异常数据: {r}")
         return self.remove_tips(r)
 
     def subscribe(self, uuid, use_cache=False):
         def single(page):
             url = f"https://api.nmb.best/Api/feed/uuid/{uuid}/page/{page}"
-            r = self.s.get(url).json()
+            r = self._get_json(url)
             self.success(r)
             return r
 
@@ -173,7 +193,7 @@ class Xdnmb:
 
     def get_by_id(self, id):
         url = f"https://api.nmb.best/Api/ref/id/{id}"
-        r = self.s.get(url).json()
+        r = self._get_json(url)
         self.success(r)
         return r
 
@@ -204,6 +224,8 @@ class Xdnmb:
 
         if len(fin) > 1:
             self.cache(cache_key, fin[:-1])
+        elif force_refresh:
+            self.clear_cache(cache_key)
         return self.transform(fin)
 
     @staticmethod
@@ -230,12 +252,16 @@ class Xdnmb:
 
     @staticmethod
     def success(r):
-        if isinstance(r, dict) and "success" in r and r["success"] is False:
-            error_msg = r.get("error", "未知错误")
-            if error_msg == "该串不存在":
+        error_msg = None
+        if isinstance(r, str):
+            error_msg = r.strip() or "未知错误"
+        elif isinstance(r, dict) and "success" in r and r["success"] is False:
+            error_msg = str(r.get("error", "未知错误")).strip()
+        if error_msg is not None:
+            if "该串不存在" in error_msg:
                 raise XdnmbException("虚空下载不可取，该串不存在")
-            if error_msg == "必须登入领取饼干后才可以访问":
-                raise XdnmbException("饼干失效或未设置，必须登入领取饼干后才可以访问")
+            if "必须登入领取饼干后才可以访问" in error_msg or "饼干" in error_msg:
+                raise XdnmbException(f"饼干失效或未设置：{error_msg}")
             raise XdnmbException(f"接口返回错误: {error_msg}")
         return r
 
@@ -262,6 +288,15 @@ class Xdnmb:
         if isinstance(fin, dict) and "Replies" in fin:
             fin["Replies"] = [r for r in fin["Replies"] if r.get("id") != AD_REPLY_ID]
         return fin
+
+    @staticmethod
+    def clear_cache(id, cache_dir=".log"):
+        path = os.path.join(cache_dir, f"{id}.json")
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except Exception:
+            pass
 
     @staticmethod
     def cache(id, fin=None):

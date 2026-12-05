@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import atexit
 import datetime
 import json
 import os
@@ -44,7 +45,7 @@ class TaskHub:
         self.pending_reviews = {}
 
     def subscribe(self) -> queue.Queue:
-        q = queue.Queue(maxsize=200)
+        q = queue.Queue(maxsize=1000)
         with self.lock:
             self.subscribers.append(q)
         return q
@@ -61,28 +62,52 @@ class TaskHub:
             **data,
         }
         with self.lock:
-            dead = []
-            for q in self.subscribers:
+            for q in list(self.subscribers):
                 try:
                     q.put_nowait(payload)
                 except queue.Full:
-                    dead.append(q)
-            for q in dead:
-                self.subscribers.remove(q)
+                    # 队满时不踢掉订阅者：丢弃最旧一条为新事件腾位，保活控制消息与连接
+                    try:
+                        q.get_nowait()
+                        q.put_nowait(payload)
+                    except Exception:
+                        pass
 
     def log(self, message: str, channel: str = "single"):
         self.emit("log", {"channel": channel, "message": message})
 
-    def request_manual_review(self, candidates: list) -> list:
+    def get_active_review(self):
+        with self.lock:
+            for rid, (_, holder) in self.pending_reviews.items():
+                return {"review_id": rid, "candidates": holder.get("candidates", [])}
+        return None
+
+    def cancel_pending_reviews(self):
+        with self.lock:
+            items = list(self.pending_reviews.values())
+            self.pending_reviews.clear()
+        for ev, _ in items:
+            ev.set()
+
+    def request_manual_review(self, candidates: list, timeout_s: float = 600.0) -> list:
+        with self.lock:
+            has_client = len(self.subscribers) > 0
+        if not has_client:
+            self.log("未检测到前端连接，已自动跳过手动审核并保留候选回复")
+            return []
+
         review_id = str(uuid_lib.uuid4())
         ev = threading.Event()
-        holder = {"indices": []}
+        holder = {"indices": [], "candidates": candidates}
         with self.lock:
             self.pending_reviews[review_id] = (ev, holder)
         self.emit("review_request", {"review_id": review_id, "candidates": candidates})
-        ev.wait()
+        finished = ev.wait(timeout=timeout_s)
         with self.lock:
             self.pending_reviews.pop(review_id, None)
+        if not finished:
+            self.log("手动审核等待超时，已保留剩余回复并继续导出")
+            return []
         return holder["indices"]
 
     def submit_manual_review(self, review_id: str, delete_indices: list) -> bool:
@@ -194,6 +219,7 @@ def get_state():
         "output_dir_abs": os.path.abspath(out_dir),
         "words": ContentFilter.get_meaningless_words(),
         "busy": dict(hub.busy),
+        "pending_review": hub.get_active_review(),
         "guides": {"cookie": COOKIE_GUIDE, "uuid": UUID_GUIDE},
     }
 
@@ -425,6 +451,7 @@ def start_batch_download(req: BatchDownloadReq):
             )
             hub.emit("task_done", {"task": "batch", "ok": True, "result": res})
         except Exception as e:
+            hub.log(f"批量下载失败: {e}", "single")
             hub.emit("task_done", {"task": "batch", "ok": False, "error": str(e)})
         finally:
             with hub.lock:
@@ -465,6 +492,7 @@ def start_migrate(req: MigrateReq):
             )
             hub.emit("task_done", {"task": "migrate", "ok": True, "result": res})
         except Exception as e:
+            hub.log(f"订阅迁移失败: {e}", "single")
             hub.emit("task_done", {"task": "migrate", "ok": False, "error": str(e)})
         finally:
             with hub.lock:
@@ -594,26 +622,77 @@ def run_webview_shell(url: str, server: uvicorn.Server):
         webview.start(private_mode=True, icon=icon_path)
     else:
         webview.start(private_mode=True)
+    hub.cancel_pending_reviews()
     server.should_exit = True
 
 
-def main():
-    # 兼容 pythonw.exe / PyInstaller --windowed 无控制台模式（避免 uvicorn / print 访问 None 流崩溃）
-    if sys.stdout is None:
-        sys.stdout = open(os.devnull, "w", encoding="utf-8")
-    if sys.stderr is None:
-        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+def _configure_safe_stream(stream_name: str):
+    stream = getattr(sys, stream_name, None)
+    if stream is None:
+        setattr(sys, stream_name, open(os.devnull, "w", encoding="utf-8"))
+        return
+    if not hasattr(stream, "reconfigure"):
+        return
+    enc = (getattr(stream, "encoding", "") or "").lower().replace("_", "-")
+    try:
+        is_tty = bool(stream.isatty())
+    except Exception:
+        is_tty = False
+    try:
+        # 真实终端或本就支持全量简体中文的 UTF-8/GBK/GB18030 管道：保留原编码防简体 cmd 管道乱码，仅加 replace 防颜文字崩溃
+        if is_tty or enc in ("utf-8", "utf8", "gbk", "cp936", "gb18030", "gb2312"):
+            stream.reconfigure(errors="replace")
+        else:
+            # 繁体 cp950 / 英文 cp1252 / 日文 cp932 等装不下简体字的管道：切 UTF-8 防崩溃
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        try:
+            stream.reconfigure(errors="replace")
+        except Exception:
+            pass
 
+
+def _ensure_cli_console_streams():
+    """在 Windows --windowed 单文件 EXE 下运行 CLI 子命令时，尝试附着父终端控制台并安全输出（退出还原代码页）"""
+    if sys.platform == "win32" and (sys.stdout is None or sys.stderr is None):
+        try:
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            if k32.AttachConsole(-1):
+                try:
+                    old_cp = k32.GetConsoleOutputCP()
+                    if old_cp and old_cp != 65001:
+                        k32.SetConsoleOutputCP(65001)
+                        atexit.register(k32.SetConsoleOutputCP, old_cp)
+                except Exception:
+                    pass
+                if sys.stdout is None:
+                    sys.stdout = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+                if sys.stderr is None:
+                    sys.stderr = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+        except Exception:
+            pass
+    _configure_safe_stream("stdout")
+    _configure_safe_stream("stderr")
+
+
+def main():
     # 双模入口：如果带有 CLI 子命令或 -c/--cookie，直接转交给 cli.py（打包后的单文件 exe 同样支持 CLI）
     cli_cmds = {"cookie", "dl", "sub", "words", "index", "output"}
-    if len(sys.argv) > 1 and (
+    is_cli_mode = len(sys.argv) > 1 and (
         sys.argv[1] in cli_cmds
         or sys.argv[1] in ("-c", "--cookie")
         or any(arg in cli_cmds for arg in sys.argv[1:4])
-    ):
+    )
+    if is_cli_mode:
+        _ensure_cli_console_streams()
         from cli import main as cli_main
         cli_main()
         return
+
+    # 兼容 pythonw.exe / PyInstaller --windowed 无控制台模式，并防繁体/英文系统代码页 (cp950/cp1252) print 崩溃
+    _configure_safe_stream("stdout")
+    _configure_safe_stream("stderr")
 
     parser = argparse.ArgumentParser(description="Xdnmb 下载器桌面端")
     parser.add_argument("--port", type=int, default=0, help="指定端口（默认自动分配空闲端口）")

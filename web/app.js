@@ -201,6 +201,16 @@ function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
 }
 
+function htmlToPlainText(raw) {
+  const normalized = String(raw || "").replace(/<br\s*\/?>\n?/gi, "\n");
+  try {
+    const doc = new DOMParser().parseFromString(normalized, "text/html");
+    return (doc.body && doc.body.textContent) || "";
+  } catch (_) {
+    return normalized.replace(/<[^>]+>/g, "");
+  }
+}
+
 function bindListControls(kind) {
   const bucket = state[kind];
   $$(`#${kind}-ps button`).forEach((b) =>
@@ -302,8 +312,11 @@ function initModals() {
 
   document.addEventListener("keydown", (e) => {
     if (!state.review) return;
+    const tag = (e.target && e.target.tagName) || "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (e.key === "d" || e.key === "D") reviewStep(true);
     else if (e.key === "k" || e.key === "K") reviewStep(false);
+    else if (e.key === "Escape") finishReview();
   });
 }
 
@@ -323,7 +336,7 @@ function renderReviewCurrent() {
   const r = cand.reply || {};
   $("#review-title").textContent = `手动审核 · 第 ${rv.idx + 1} / ${rv.candidates.length} 条`;
   $("#review-reason").textContent = cand.reason === "short" ? "命中规则：短回复（≤25字且无图）" : "命中规则：无意义回复";
-  let text = `标题：${r.title || "无标题"}\n\n${(r.content || "").replace(/<br\s*\/?>/gi, "\n")}`;
+  let text = `标题：${r.title || "无标题"}\n\n${htmlToPlainText(r.content || "").trim()}`;
   if (r.img) text += `\n\n[图片] ${r.img}${r.ext || ""}`;
   $("#review-body").textContent = text;
 }
@@ -353,6 +366,35 @@ async function finishReview() {
 
 // ==================== 核心业务按钮 ====================
 
+async function refreshSingleCacheBadge() {
+  const badge = $("#single-cache-badge");
+  if (!badge) return;
+  const tid = ($("#single-id")?.value || "").trim();
+  if (!tid) {
+    badge.textContent = "";
+    return;
+  }
+  try {
+    const params = new URLSearchParams({
+      thread_id: tid,
+      mode: state.mode,
+      extra_po: ($("#single-extra-po")?.value || "").trim(),
+    });
+    const res = await api(`/api/cache-status?${params.toString()}`);
+    if (!res.valid) {
+      badge.textContent = "";
+    } else if (res.exists) {
+      badge.textContent = `（已缓存 ${res.pages} 页 · ${res.replies} 回复）`;
+      badge.style.color = "var(--accent)";
+    } else {
+      badge.textContent = "（暂无本地分页缓存）";
+      badge.style.color = "";
+    }
+  } catch (_) {
+    badge.textContent = "";
+  }
+}
+
 function initActions() {
   $("#cookie-input").addEventListener("input", updateCookieDot);
   $("#btn-save-cookie").addEventListener("click", async () => {
@@ -381,34 +423,6 @@ function initActions() {
   $("#btn-clear-log").addEventListener("click", () => ($("#log-box").textContent = ""));
 
   let cacheTimer = null;
-  async function refreshSingleCacheBadge() {
-    const badge = $("#single-cache-badge");
-    if (!badge) return;
-    const tid = ($("#single-id")?.value || "").trim();
-    if (!tid) {
-      badge.textContent = "";
-      return;
-    }
-    try {
-      const params = new URLSearchParams({
-        thread_id: tid,
-        mode: state.mode,
-        extra_po: ($("#single-extra-po")?.value || "").trim(),
-      });
-      const res = await api(`/api/cache-status?${params.toString()}`);
-      if (!res.valid) {
-        badge.textContent = "";
-      } else if (res.exists) {
-        badge.textContent = `（已缓存 ${res.pages} 页 · ${res.replies} 回复）`;
-        badge.style.color = "var(--accent)";
-      } else {
-        badge.textContent = "（暂无本地分页缓存）";
-        badge.style.color = "";
-      }
-    } catch (_) {
-      badge.textContent = "";
-    }
-  }
   const scheduleCacheCheck = () => {
     clearTimeout(cacheTimer);
     cacheTimer = setTimeout(refreshSingleCacheBadge, 320);
@@ -565,8 +579,10 @@ function initSSE() {
         if (!msg.running) $("#single-progress").style.width = "0%";
       } else if (msg.task === "batch") {
         $("#btn-batch-start").disabled = msg.running;
+        $("#btn-batch-start").textContent = msg.running ? "批量下载中..." : `开始批量下载 (${state.batch.selected.size})`;
       } else if (msg.task === "migrate") {
         $("#btn-mig-start").disabled = msg.running;
+        $("#btn-mig-start").textContent = msg.running ? "迁移中..." : `开始迁移 (${state.mig.selected.size})`;
       }
     } else if (msg.type === "progress") {
       const pct = msg.total ? Math.round((msg.current / msg.total) * 100) : 0;
@@ -579,9 +595,14 @@ function initSSE() {
       }
     } else if (msg.type === "task_done") {
       if (msg.ok) {
-        if (msg.task === "single") toast(`下载完成：${msg.result.title}`, "ok");
-        else if (msg.task === "batch") toast(`批量完成：成功 ${msg.result.success} / 失败 ${msg.result.failed.length}`, "ok");
-        else if (msg.task === "migrate") toast(`迁移完成：成功 ${msg.result.success} / 跳过 ${msg.result.skipped}`, "ok");
+        if (msg.task === "single") {
+          toast(`下载完成：${msg.result.title}`, "ok");
+          refreshSingleCacheBadge();
+        } else if (msg.task === "batch") {
+          toast(`批量完成：成功 ${msg.result.success} / 失败 ${msg.result.failed.length}`, "ok");
+        } else if (msg.task === "migrate") {
+          toast(`迁移完成：成功 ${msg.result.success} / 跳过 ${msg.result.skipped}`, "ok");
+        }
       } else {
         toast(msg.error || "任务失败", "err");
       }
@@ -904,7 +925,12 @@ function initArchivePage() {
       });
       state.archive.selected.clear();
       applyArchiveShelfData(res.shelf);
-      toast(`已移动 ${res.moved} 串到「${target_category}」` + (res.skipped ? `（跳过 ${res.skipped}）` : ""), "ok");
+      const errCnt = (res.errors || []).length;
+      if (errCnt > 0) {
+        toast(`移动完成：成功 ${res.moved}，失败 ${errCnt}（${res.errors[0].error || "请检查文件占用"}）`, "err");
+      } else {
+        toast(`已移动 ${res.moved} 串到「${target_category}」` + (res.skipped ? `（跳过 ${res.skipped}）` : ""), "ok");
+      }
     } catch (e) {
       toast(e.message, "err");
     }
@@ -923,7 +949,12 @@ function initArchivePage() {
       });
       state.archive.selected.clear();
       applyArchiveShelfData(res.shelf);
-      toast(`已删除 ${res.deleted} 串并同步刷新书架`, "ok");
+      const errCnt = (res.errors || []).length;
+      if (errCnt > 0) {
+        toast(`删除完成：成功 ${res.deleted}，失败 ${errCnt}（${res.errors[0].error || "请检查文件占用"}）`, "err");
+      } else {
+        toast(`已删除 ${res.deleted} 串并同步刷新书架`, "ok");
+      }
     } catch (e) {
       toast(e.message, "err");
     }
@@ -955,6 +986,24 @@ async function boot() {
     updateCookieDot();
     if (data.uuid) $("#batch-uuid").value = data.uuid;
     updateOutputDirUI(data.output_dir || ".tmp", data.output_dir_abs || "");
+    if (data.busy) {
+      if (data.busy.single) {
+        $("#btn-single-start").disabled = true;
+        $("#btn-single-start").textContent = "下载中...";
+        $("#single-progress").classList.add("indeterminate");
+      }
+      if (data.busy.batch) {
+        $("#btn-batch-start").disabled = true;
+        $("#btn-batch-start").textContent = "批量下载中...";
+      }
+      if (data.busy.migrate) {
+        $("#btn-mig-start").disabled = true;
+        $("#btn-mig-start").textContent = "迁移中...";
+      }
+    }
+    if (data.pending_review && data.pending_review.review_id) {
+      startManualReview(data.pending_review.review_id, data.pending_review.candidates || []);
+    }
   } catch (e) {
     toast("初始化状态失败：" + e.message, "err");
   }

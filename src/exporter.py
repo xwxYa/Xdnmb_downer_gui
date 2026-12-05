@@ -105,6 +105,8 @@ class Epub:
         self.id = 1
         self.pics = []
         self._pic_filenames = set()
+        self._cover_spec = None
+        self._chapters = []
         self.forder_init()
 
     def forder_init(self):
@@ -140,36 +142,74 @@ class Epub:
     def plugin(self, Net: Network):
         self.s = Net
 
-    def download(self, urls: list):
+    def _image_filename_from_url(self, img_url: str) -> str:
+        clean = str(img_url).split("?")[0]
+        if "/image/" in clean:
+            tail = clean.split("/image/", 1)[1].replace("/", "_")
+        else:
+            tail = clean.rsplit("/", 1)[-1]
+        return sanitize_folder_name(tail, max_length=120)
+
+    def _download_images_map(self, urls: list, progress_cb=None) -> dict:
         if not urls or self.s is None:
-            return []
-        fin = []
+            return {}
+        unique_urls = list(dict.fromkeys(u for u in urls if u))
+        if not unique_urls:
+            return {}
 
         def download_single(img_url):
+            filename = self._image_filename_from_url(img_url)
+            filepath = os.path.join(self.build_dir, "OEBPS", "Images", filename)
+            if os.path.exists(filepath) and os.path.getsize(filepath) > 0:
+                return img_url, filename, True
             try:
                 r = self.s.get(img_url, timeout=30)
-                if r.status_code == 200:
-                    filename = sanitize_folder_name(img_url.split("/")[-1].split("?")[0], max_length=120)
-                    filepath = os.path.join(self.build_dir, "OEBPS", "Images", filename)
+                if r.status_code == 200 and r.content:
                     with open(filepath, "wb") as f:
                         f.write(r.content)
-                    return filename
+                    return img_url, filename, True
             except Exception:
-                return None
-            return None
+                return img_url, None, False
+            return img_url, None, False
 
-        with ThreadPoolExecutor(max_workers=5) as executor:
-            futures = [executor.submit(download_single, u) for u in urls]
+        url_map = {}
+        total = len(unique_urls)
+        done = failed = 0
+        with ThreadPoolExecutor(max_workers=6) as executor:
+            futures = [executor.submit(download_single, u) for u in unique_urls]
             for fut in as_completed(futures):
-                filename = fut.result()
-                if filename:
+                img_url, filename, ok = fut.result()
+                done += 1
+                if ok and filename:
+                    url_map[img_url] = filename
                     if filename not in self._pic_filenames:
                         self._pic_filenames.add(filename)
                         self.pics.append(filename)
-                    fin.append(filename)
-        return fin
+                else:
+                    failed += 1
+                if progress_cb:
+                    progress_cb(done, total, failed)
+        return url_map
 
-    def cover(self, text):
+    def download(self, urls: list):
+        url_map = self._download_images_map(urls)
+        return [url_map[u] for u in (urls or []) if u in url_map]
+
+    def cover(self, text, pics=None):
+        self._cover_spec = {"text": text, "pics": list(pics or [])}
+
+    def add_text(self, text, title, pics=None):
+        self._chapters.append({
+            "id": self.id,
+            "text": text,
+            "title": str(title) if title else "无标题",
+            "pics": list(pics or []),
+        })
+        self.id += 1
+
+    def _write_cover_file(self, url_map: dict):
+        if self._cover_spec is None:
+            return
         safe_name = xml_escape(self.raw_name)
         safe_url = xml_escape(self.url)
         cover_svg = ""
@@ -192,17 +232,19 @@ class Epub:
 <h2>{safe_url}</h2>
 <h3>简介:</h3>
 ''')
-            for line in _split_html_lines(text):
+            for line in _split_html_lines(self._cover_spec["text"]):
                 f.write(f"<p>　　{xml_escape(line)}</p>\n")
+            for u in self._cover_spec["pics"]:
+                filename = url_map.get(u)
+                if filename:
+                    f.write(f'<p>　　<img src="../Images/{xml_escape(filename)}" alt=""/></p>\n')
             f.write("</body>\n</html>\n")
 
         self.list.append({"id": "cover", "url": "Text/cover.xhtml", "title": "书籍封面"})
 
-    def add_text(self, text, title, pics=None):
-        pic_filenames = self.download(pics) if pics else []
-        safe_title = xml_escape(str(title) if title else "无标题")
-        chapter_filename = f"{self.id:06d}.xhtml"
-
+    def _write_chapter_file(self, ch: dict, url_map: dict):
+        safe_title = xml_escape(ch["title"])
+        chapter_filename = f"{ch['id']:06d}.xhtml"
         with open(os.path.join(self.build_dir, "OEBPS", "Text", chapter_filename), "w", encoding="utf-8") as f:
             f.write(f'''<?xml version="1.0" encoding="utf-8" standalone="no"?>
 <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN"
@@ -211,20 +253,33 @@ class Epub:
 <head><title>{safe_title}</title></head>
 <body>
 <h3>{safe_title}</h3>\n''')
-            for line in _split_html_lines(text):
+            for line in _split_html_lines(ch["text"]):
                 f.write(f"<p>　　{xml_escape(line)}</p>\n")
-            for filename in pic_filenames:
-                f.write(f'<p>　　<img src="../Images/{xml_escape(filename)}" alt=""/></p>\n')
+            for u in ch["pics"]:
+                filename = url_map.get(u)
+                if filename:
+                    f.write(f'<p>　　<img src="../Images/{xml_escape(filename)}" alt=""/></p>\n')
             f.write("</body></html>")
 
         self.list.append({
-            "id": f"ch_{self.id:06d}",
+            "id": f"ch_{ch['id']:06d}",
             "url": f"Text/{chapter_filename}",
-            "title": str(title) if title else "无标题",
+            "title": ch["title"],
         })
-        self.id += 1
 
-    def finish(self):
+    def finish(self, progress_cb=None):
+        all_urls = []
+        if self._cover_spec:
+            all_urls.extend(self._cover_spec["pics"])
+        for ch in self._chapters:
+            all_urls.extend(ch["pics"])
+        url_map = self._download_images_map(all_urls, progress_cb=progress_cb)
+
+        self.list = []
+        self._write_cover_file(url_map)
+        for ch in self._chapters:
+            self._write_chapter_file(ch, url_map)
+
         safe_name = xml_escape(self.raw_name)
         safe_url = xml_escape(self.url)
 
@@ -365,11 +420,19 @@ class Markdown:
         lines = [line.replace("<", "&lt;") for line in _split_html_lines(text)]
         return "\n\n".join(lines)
 
-    def add_cover(self, text):
+    def add_cover(self, text, pics=None):
         self.f.write(f"# {self.raw_name}\n\n")
         self.f.write(f"**来源**: [{self.url}]({self.url})\n\n")
         self.f.write("## 简介\n\n")
-        self.f.write(f"{self.format_text(text)}\n\n---\n\n")
+        self.f.write(f"{self.format_text(text)}\n\n")
+        if pics:
+            for pic_url in pics:
+                if self.mode == "local":
+                    local_path = self.download_image(pic_url)
+                    self.f.write(f"![图片]({local_path or pic_url})\n\n")
+                else:
+                    self.f.write(f"![图片]({pic_url})\n\n")
+        self.f.write("---\n\n")
         self._ended_with_hr = True
 
     def add_text(self, text, title, pics=None):
@@ -1121,9 +1184,21 @@ html.dark .h-footer { border-top-color: #3a3632; color: #9b9288; }
     }
   });
 
+  var refHideTimer = null;
+  function scheduleRefHide(delay) {
+    clearTimeout(refHideTimer);
+    refHideTimer = setTimeout(function() { refBox.style.display = 'none'; }, delay || 180);
+  }
+  if (refBox) {
+    refBox.addEventListener('mouseenter', function() { clearTimeout(refHideTimer); });
+    refBox.addEventListener('mouseleave', function() { scheduleRefHide(150); });
+  }
+
   document.addEventListener('mouseover', function(e) {
     var refLink = e.target.closest('.h-ref-link');
     if (!refLink) return;
+    if (refBox && refBox.contains(refLink)) return;
+    clearTimeout(refHideTimer);
     var refNo = String(refLink.dataset.ref);
     var post = POST_MAP[refNo];
     if (post) {
@@ -1139,7 +1214,8 @@ html.dark .h-footer { border-top-color: #3a3632; color: #9b9288; }
     refBox.style.top = Math.max(8, y) + 'px';
   });
   document.addEventListener('mouseout', function(e) {
-    if (e.target.closest('.h-ref-link')) refBox.style.display = 'none';
+    var refLink = e.target.closest('.h-ref-link');
+    if (refLink && (!refBox || !refBox.contains(refLink))) scheduleRefHide(180);
   });
 
   var poBtn = document.getElementById('btn-po-only');
@@ -1153,10 +1229,22 @@ html.dark .h-footer { border-top-color: #3a3632; color: #9b9288; }
   }
 
   var searchInput = document.getElementById('h-search');
+  var searchTimer = null;
   if (searchInput) {
     searchInput.addEventListener('input', function(e) {
-      searchQuery = e.target.value.trim();
-      applyFilter();
+      clearTimeout(searchTimer);
+      var val = e.target.value.trim();
+      searchTimer = setTimeout(function() {
+        searchQuery = val;
+        applyFilter();
+      }, 200);
+    });
+    searchInput.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter') {
+        clearTimeout(searchTimer);
+        searchQuery = searchInput.value.trim();
+        applyFilter();
+      }
     });
   }
 
@@ -1169,15 +1257,24 @@ html.dark .h-footer { border-top-color: #3a3632; color: #9b9288; }
     });
   }
 
+  var FONT_KEY = 'xdnmb_html_font';
+  var DARK_KEY = 'xdnmb_html_dark';
   var fontSize = 16;
-  function setFontSize(val) {
-    fontSize = Math.max(13, Math.min(24, val));
+  function setFontSize(val, persist) {
+    fontSize = Math.max(13, Math.min(24, Number(val) || 16));
     document.documentElement.style.setProperty('--content-size', fontSize + 'px');
+    if (persist !== false) {
+      try { localStorage.setItem(FONT_KEY, String(fontSize)); } catch (_) {}
+    }
   }
+  try {
+    var savedFont = Number(localStorage.getItem(FONT_KEY));
+    if (savedFont >= 13 && savedFont <= 24) setFontSize(savedFont, false);
+  } catch (_) {}
   var smallerBtn = document.getElementById('btn-font-dec');
   var largerBtn = document.getElementById('btn-font-inc');
-  if (smallerBtn) smallerBtn.addEventListener('click', function() { setFontSize(fontSize - 1); });
-  if (largerBtn) largerBtn.addEventListener('click', function() { setFontSize(fontSize + 1); });
+  if (smallerBtn) smallerBtn.addEventListener('click', function() { setFontSize(fontSize - 1, true); });
+  if (largerBtn) largerBtn.addEventListener('click', function() { setFontSize(fontSize + 1, true); });
 
   var tocDrawer = document.getElementById('h-toc-drawer');
   function toggleToc() { if (tocDrawer) tocDrawer.classList.toggle('open'); }
@@ -1195,21 +1292,20 @@ html.dark .h-footer { border-top-color: #3a3632; color: #9b9288; }
     });
   });
 
-  var dedupeBtn = document.getElementById('btn-dedupe');
-  if (dedupeBtn) {
-    dedupeBtn.addEventListener('click', function() {
-      dedupeLatest = !dedupeLatest;
-      dedupeBtn.classList.toggle('active', dedupeLatest);
-      dedupeBtn.textContent = dedupeLatest ? '同串去重：开' : '同串去重：关';
-      page = 1;
-      renderList();
-    });
-  }
   var darkBtn = document.getElementById('btn-dark');
+  function applyDarkMode(isDark, persist) {
+    document.documentElement.classList.toggle('dark', Boolean(isDark));
+    if (darkBtn) darkBtn.textContent = isDark ? '原味浅色' : '夜间模式';
+    if (persist !== false) {
+      try { localStorage.setItem(DARK_KEY, isDark ? '1' : '0'); } catch (_) {}
+    }
+  }
+  try {
+    if (localStorage.getItem(DARK_KEY) === '1') applyDarkMode(true, false);
+  } catch (_) {}
   if (darkBtn) {
     darkBtn.addEventListener('click', function() {
-      var isDark = document.documentElement.classList.toggle('dark');
-      darkBtn.textContent = isDark ? '原味浅色' : '夜间模式';
+      applyDarkMode(!document.documentElement.classList.contains('dark'), true);
     });
   }
 
@@ -2045,8 +2141,9 @@ html.dark .p-btn.active { background: #cc1105; color: #fff; border-color: #cc110
       box.innerHTML = '<div class="empty">还没有匹配的离线串归档（请确认已解压完整文件夹，或在下载器中勾选导出 HTML）</div>';
     } else {
       box.innerHTML = slice.map(function(it, idx) {
+        var safeHref = esc(it.href);
         var thumb = it.coverImg
-          ? '<a href="' + it.href + '"><img class="thread-thumb" src="' + esc(it.coverImg) + '" loading="lazy" alt="封面" /></a>'
+          ? '<a href="' + safeHref + '"><img class="thread-thumb" src="' + esc(it.coverImg) + '" loading="lazy" alt="封面" /></a>'
           : '';
         var modeTag = it.mode === 'local'
           ? '<span class="thread-tag local">本地图</span>'
@@ -2059,7 +2156,7 @@ html.dark .p-btn.active { background: #cc1105; color: #fff; border-color: #cc110
             + '<div id="' + oid + '" class="older-list">'
             + it._older.map(function(o) {
                 return '<div class="older-row">'
-                  + '<a href="' + o.href + '">' + hl(o.title) + '</a>'
+                  + '<a href="' + esc(o.href) + '">' + hl(o.title) + '</a>'
                   + '<span class="thread-tag">' + hl(o.group) + '</span>'
                   + '<span>回复：' + o.replyCount + '</span>'
                   + (o.exportedAt ? '<span>归档于：' + esc(o.exportedAt) + '</span>' : '')
@@ -2070,7 +2167,7 @@ html.dark .p-btn.active { background: #cc1105; color: #fff; border-color: #cc110
         return '<article class="thread-card">' + thumb
           + '<div class="thread-main">'
           + '<div class="thread-head">'
-          + '<a class="thread-title" href="' + it.href + '">' + hl(it.title) + '</a>'
+          + '<a class="thread-title" href="' + safeHref + '">' + hl(it.title) + '</a>'
           + '<span class="thread-no">' + hl('No.' + it.threadId) + '</span>'
           + (it.uid ? '<span class="thread-uid">' + hl('ID:' + it.uid) + '</span>' : '')
           + modeTag
@@ -2134,21 +2231,46 @@ html.dark .p-btn.active { background: #cc1105; color: #fff; border-color: #cc110
     page = 1;
     renderList();
   });
+  var DARK_KEY = 'xdnmb_html_dark';
+  var DEDUPE_KEY = 'xdnmb_shelf_dedupe';
   var dedupeBtn = document.getElementById('btn-dedupe');
-  if (dedupeBtn) {
-    dedupeBtn.addEventListener('click', function() {
-      dedupeLatest = !dedupeLatest;
+  function applyDedupe(on, persist) {
+    dedupeLatest = Boolean(on);
+    if (dedupeBtn) {
       dedupeBtn.classList.toggle('active', dedupeLatest);
       dedupeBtn.textContent = dedupeLatest ? '同串去重：开' : '同串去重：关';
+    }
+    if (persist !== false) {
+      try { localStorage.setItem(DEDUPE_KEY, dedupeLatest ? '1' : '0'); } catch (_) {}
+    }
+  }
+  try {
+    if (localStorage.getItem(DEDUPE_KEY) === '1') applyDedupe(true, false);
+  } catch (_) {}
+  if (dedupeBtn) {
+    dedupeBtn.addEventListener('click', function() {
+      applyDedupe(!dedupeLatest, true);
       page = 1;
       renderList();
     });
   }
   var darkBtn = document.getElementById('btn-dark');
-  darkBtn.addEventListener('click', function() {
-    var d = document.documentElement.classList.toggle('dark');
-    darkBtn.textContent = d ? '原味浅色' : '夜间模式';
-  });
+  function applyDark(on, persist) {
+    var isDark = Boolean(on);
+    document.documentElement.classList.toggle('dark', isDark);
+    if (darkBtn) darkBtn.textContent = isDark ? '原味浅色' : '夜间模式';
+    if (persist !== false) {
+      try { localStorage.setItem(DARK_KEY, isDark ? '1' : '0'); } catch (_) {}
+    }
+  }
+  try {
+    if (localStorage.getItem(DARK_KEY) === '1') applyDark(true, false);
+  } catch (_) {}
+  if (darkBtn) {
+    darkBtn.addEventListener('click', function() {
+      applyDark(!document.documentElement.classList.contains('dark'), true);
+    });
+  }
 
   renderMenu();
   renderList();

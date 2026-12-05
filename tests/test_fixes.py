@@ -570,6 +570,237 @@ class TestCoreFixes(unittest.TestCase):
             self.assertEqual(r_cache.status_code, 200)
             self.assertIn("exists", r_cache.json())
 
+    def test_v223_network_retry_api_parsing_log_and_filter_guard(self):
+        import logging
+        from src.log import Log
+
+        # 1. HTTP 429 / 503 自动退避重试
+        net = Network({}, max_retries=3)
+        r429 = MagicMock(status_code=429, headers={"Retry-After": "1"}, url="https://api.nmb.best/x")
+        r503 = MagicMock(status_code=503, headers={}, url="https://api.nmb.best/x")
+        r200 = MagicMock(status_code=200, headers={}, url="https://api.nmb.best/x")
+        with patch.object(net.s, "get", side_effect=[r429, r503, r200]) as m_get, \
+             patch("src.network.time.sleep") as m_sleep:
+            got = net.get("https://api.nmb.best/x")
+            self.assertEqual(got.status_code, 200)
+            self.assertEqual(m_get.call_count, 3)
+            self.assertEqual(m_sleep.call_count, 2)
+
+        # 2. 串号解析兼容 No. / >>No.
+        self.assertEqual(parse_thread_id("No.51340998"), 51340998)
+        self.assertEqual(parse_thread_id(">>No. 51340998"), 51340998)
+        self.assertEqual(parse_thread_id("no.51340998"), 51340998)
+        with self.assertRaises(ValueError):
+            parse_thread_id("not_a_thread")
+
+        # 3. 接口返回非 200 / 非 JSON 给出清晰业务异常
+        x = Xdnmb("PHPSESSID=1; userhash=2")
+        bad_http = MagicMock(status_code=502)
+        bad_json = MagicMock(status_code=200)
+        bad_json.json.side_effect = ValueError("Expecting value")
+        with patch.object(x.s, "get", return_value=bad_http):
+            with self.assertRaisesRegex(XdnmbException, "HTTP 502"):
+                x.all(123, 1)
+        with patch.object(x.s, "get", return_value=bad_json):
+            with self.assertRaisesRegex(XdnmbException, "非 JSON"):
+                x.all(123, 1)
+        bare_str = MagicMock(status_code=200)
+        bare_str.json.return_value = "该串不存在"
+        with patch.object(x.s, "get", return_value=bare_str):
+            with self.assertRaisesRegex(XdnmbException, "虚空下载不可取"):
+                x.all(999999999, 1)
+
+        # 4. --force 强制重拉单页串时必须清掉残留旧缓存
+        def one_page(tid, p):
+            return {"id": tid, "Replies": [{"id": 1}]} if p == 1 else {"id": tid, "Replies": []}
+        one_page.__name__ = "all"
+        with patch.object(x, "clear_cache") as m_clear:
+            x.get_with_cache(888001, one_page, force_refresh=True)
+            m_clear.assert_called_once_with("888001_all")
+
+        # 5. 智能过滤绝不误杀带图回复，且实体还原后再计字数
+        cf = ContentFilter()
+        self.assertFalse(cf.is_meaningless({"content": "好耶", "img": "2026-12-05/pic", "ext": ".png"}))
+        self.assertTrue(cf.is_meaningless({"content": "好耶", "img": ""}))
+        self.assertEqual(cf.normalize_text("&gt;123&nbsp;"), ">123")
+
+        # 6. Log 多实例析构不拔掉共享 FileHandler
+        with tempfile.TemporaryDirectory() as tmp:
+            logger_name = "TestSharedLogV223"
+            l1 = Log(logger_name, log_path=tmp)
+            l2 = Log(logger_name, log_path=tmp)
+            self.assertEqual(len(logging.getLogger(logger_name).handlers), 1)
+            del l1
+            self.assertEqual(len(logging.getLogger(logger_name).handlers), 1)
+            l2.info("still alive")
+            for h in list(logging.getLogger(logger_name).handlers):
+                logging.getLogger(logger_name).removeHandler(h)
+                h.close()
+
+    def test_v223_main_post_image_in_epub_and_markdown(self):
+        fake_net = MagicMock()
+        fake_resp = MagicMock()
+        fake_resp.status_code = 200
+        fake_resp.content = b"\x89PNG\r\n\x1a\nmainimg"
+        fake_net.get.return_value = fake_resp
+
+        fake_client = MagicMock()
+        fake_client.s = fake_net
+
+        sample_fin = {
+            "id": 900001,
+            "title": "主楼带图测试",
+            "content": "主楼正文",
+            "img": "2026-12-05/hero",
+            "ext": ".png",
+            "Replies": [
+                {"id": 900002, "title": "无标题", "content": "二楼正文", "img": "2026-12-05/sub", "ext": ".jpg"}
+            ],
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = DownloadService(ConfigStore("test_main_img", conf_path=tmp))
+            logs = []
+            files = svc.export_thread(
+                sample_fin, 900001, fake_client,
+                formats=["epub", "md_online", "md_local"],
+                output_dir=tmp,
+                log_cb=logs.append,
+            )
+            epub_path = next(p for p in files if p.endswith(".epub"))
+            md_online_path = next(p for p in files if p.endswith(".md") and not p.endswith("_local.md"))
+            md_local_path = next(p for p in files if p.endswith("_local.md"))
+
+            with zipfile.ZipFile(epub_path, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("OEBPS/Images/2026-12-05_hero.png", names)
+                self.assertIn("OEBPS/Images/2026-12-05_sub.jpg", names)
+                cover_xml = zf.read("OEBPS/Text/cover.xhtml").decode("utf-8")
+                self.assertIn("2026-12-05_hero.png", cover_xml)
+                ET.fromstring(cover_xml.encode("utf-8"))
+
+            with open(md_online_path, encoding="utf-8") as f:
+                md_on = f.read()
+            self.assertIn("https://image.nmb.best/image/2026-12-05/hero.png", md_on)
+
+            with open(md_local_path, encoding="utf-8") as f:
+                md_loc = f.read()
+            self.assertIn("./主楼带图测试_local_files/images/hero.png", md_loc)
+            self.assertTrue(os.path.exists(os.path.join(tmp, "主楼带图测试_local_files", "images", "hero.png")))
+            self.assertTrue(any("EPUB 配图进度" in m for m in logs))
+
+    def test_v223_shelf_move_collision_rewrite_and_empty_batch_cleanup(self):
+        fake_net = MagicMock()
+        fake_resp = MagicMock()
+        fake_resp.status_code = 200
+        fake_resp.content = b"\x89PNG\r\n\x1a\ncollisionimg"
+        fake_net.get.return_value = fake_resp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = DownloadService(ConfigStore("test_move_fix", conf_path=tmp))
+            cat_dir = os.path.join(tmp, "html", "安科")
+            h_exist = HtmlExporter(
+                "同名串", 30001, "https://www.nmbxd1.com/t/30001",
+                output_dir=cat_dir, mode="local", index_href="../../index.html",
+            )
+            h_exist.plugin(fake_net)
+            h_exist.set_main_post({"id": 30001, "title": "同名串", "user_hash": "PO1", "img": "2026-12-05/old", "ext": ".png", "content": "旧串"})
+            h_exist.finish()
+
+            batch_thread_dir = os.path.join(tmp, "订阅_2026-12-05_10-00-00", "30002_同名串")
+            h_new = HtmlExporter(
+                "同名串", 30002, "https://www.nmbxd1.com/t/30002",
+                output_dir=batch_thread_dir, mode="local", index_href="../../index.html",
+            )
+            h_new.plugin(fake_net)
+            h_new.set_main_post({"id": 30002, "title": "同名串", "user_hash": "PO2", "img": "2026-12-05/new", "ext": ".png", "content": "新串"})
+            h_new.add_reply({"id": 30003, "user_hash": "PO2", "img": "2026-12-05/reply", "ext": ".png", "content": "带图回复"})
+            src_html = h_new.finish()
+            orig_mtime = int(os.path.getmtime(src_html))
+
+            rel = os.path.relpath(src_html, tmp).replace("\\", "/")
+            res = svc.move_archive_items([rel], "安科", root_dir=tmp)
+            self.assertEqual(res["moved"], 1)
+            self.assertEqual(res["errors"], [])
+
+            moved_html = os.path.join(cat_dir, "同名串_2.html")
+            moved_assets = os.path.join(cat_dir, "同名串_2_files", "images", "2026-12-05_new.png")
+            self.assertTrue(os.path.isfile(moved_html))
+            self.assertTrue(os.path.isfile(moved_assets))
+            self.assertEqual(int(os.path.getmtime(moved_html)), orig_mtime)
+
+            with open(moved_html, encoding="utf-8") as f:
+                body = f.read()
+            from urllib.parse import quote as url_quote
+            enc_old = url_quote("同名串_files")
+            enc_new = url_quote("同名串_2_files")
+            self.assertNotIn(f"./{enc_old}/", body)
+            self.assertIn(f"./{enc_new}/images/2026-12-05_new.png", body)
+            self.assertIn(f"./{enc_new}/images/2026-12-05_reply.png", body)
+            self.assertIn('id="h-back-shelf" href="../../index.html"', body)
+
+            # 源批量空壳目录应已被自动清理
+            self.assertFalse(os.path.exists(os.path.join(tmp, "订阅_2026-12-05_10-00-00")))
+
+    def test_v223_html_reader_persistence_and_hub_no_deadlock(self):
+        import app as app_module
+
+        with tempfile.TemporaryDirectory() as tmp:
+            h = HtmlExporter("阅读器测试", 40001, "https://www.nmbxd1.com/t/40001", output_dir=os.path.join(tmp, "html"))
+            h.set_main_post({"id": 40001, "title": "阅读器测试", "user_hash": "PO1", "content": "主楼"})
+            out = h.finish()
+            with open(out, encoding="utf-8") as f:
+                single_doc = f.read()
+            self.assertNotIn("btn-dedupe", single_doc)
+            self.assertNotIn("dedupeLatest", single_doc)
+            self.assertIn("xdnmb_html_dark", single_doc)
+            self.assertIn("xdnmb_html_font", single_doc)
+            self.assertIn("scheduleRefHide", single_doc)
+
+            cat = rebuild_html_catalog(tmp)
+            with open(cat["index_path"], encoding="utf-8") as f:
+                shelf_doc = f.read()
+            self.assertIn("xdnmb_html_dark", shelf_doc)
+            self.assertIn("xdnmb_shelf_dedupe", shelf_doc)
+
+        # TaskHub 队列满不踢订阅者 + 无前端连接/超时绝不死锁
+        local_hub = app_module.TaskHub()
+        self.assertEqual(local_hub.request_manual_review([{"index": 0}]), [])
+
+        q = local_hub.subscribe()
+        for i in range(1050):
+            local_hub.log(f"msg-{i}")
+        self.assertIn(q, local_hub.subscribers)
+        local_hub.emit("task_done", {"task": "batch", "ok": True})
+        drained = []
+        while not q.empty():
+            drained.append(q.get_nowait())
+        self.assertEqual(drained[-1]["type"], "task_done")
+
+        self.assertEqual(local_hub.request_manual_review([{"index": 0}], timeout_s=0.05), [])
+        self.assertEqual(local_hub.pending_reviews, {})
+        local_hub.unsubscribe(q)
+
+        # 1) 繁体 cp950 管道装不下简体字：自动切 UTF-8 防崩溃
+        import io
+        raw_buf = io.BytesIO()
+        cp950_stream = io.TextIOWrapper(raw_buf, encoding="cp950", errors="strict")
+        with patch.object(app_module.sys, "stdout", cp950_stream):
+            app_module._configure_safe_stream("stdout")
+            app_module.sys.stdout.write("Xdnmb GUI 已启动: http://127.0.0.1:18923\n")
+            app_module.sys.stdout.flush()
+        self.assertIn("已启动", raw_buf.getvalue().decode("utf-8"))
+
+        # 2) 国内主力简体 cp936 管道：保留 GBK 不乱码，且遇 A 岛颜文字 ( ﾟ∀。) 安全替换不崩溃
+        gbk_buf = io.BytesIO()
+        cp936_stream = io.TextIOWrapper(gbk_buf, encoding="cp936", errors="strict")
+        with patch.object(app_module.sys, "stdout", cp936_stream):
+            app_module._configure_safe_stream("stdout")
+            app_module.sys.stdout.write("已启动 ( ﾟ∀。)\n")
+            app_module.sys.stdout.flush()
+        decoded_gbk = gbk_buf.getvalue().decode("cp936")
+        self.assertIn("已启动", decoded_gbk)
+
 
 if __name__ == "__main__":
     unittest.main()

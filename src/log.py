@@ -18,7 +18,12 @@ class Log:
         self.LOG.setLevel(log_level)
         path = os.path.join(f"{log_path}", f"{name}.log")
         self.F = None
-        if not self.LOG.handlers:
+        abs_path = os.path.abspath(path)
+        has_same_handler = any(
+            isinstance(h, logging.FileHandler) and os.path.abspath(getattr(h, "baseFilename", "")) == abs_path
+            for h in self.LOG.handlers
+        )
+        if not has_same_handler:
             self.F = logging.FileHandler(path, "a", encoding="utf-8")
             self.F.setFormatter(logging.Formatter("%(asctime)s:%(message)s"))
             self.LOG.addHandler(self.F)
@@ -37,14 +42,6 @@ class Log:
 
     def critical(self, msg, **kwargs):
         self.LOG.critical(msg, **kwargs)
-
-    def __del__(self):
-        if getattr(self, "F", None) is not None:
-            try:
-                self.LOG.removeHandler(self.F)
-                self.F.close()
-            except Exception:
-                pass
 
     warning = warn
     fatal = critical

@@ -1,7 +1,9 @@
 import datetime
+from html import escape as xml_escape
 import os
 import re
 import shutil
+from urllib.parse import quote as url_quote
 from .api import Xdnmb, XdnmbException, normalize_cookie_header, parse_cookie_fields, parse_thread_id
 from .config import ConfigStore
 from .exporter import Epub, TXT, Markdown, HtmlExporter, mkdir, rebuild_html_catalog, sanitize_folder_name
@@ -148,6 +150,10 @@ class DownloadService:
         if raw_title == "无标题":
             raw_title = f"无标题_{thread_id}"
         content = fin.get("content", "")
+        main_pics = (
+            ["https://image.nmb.best/image/" + fin["img"] + fin.get("ext", "")]
+            if fin.get("img") else None
+        )
         replies = fin.get("Replies", [])
         thread_url = f"https://www.nmbxd1.com/t/{thread_id}"
         both_md = "md_online" in formats and "md_local" in formats
@@ -157,7 +163,7 @@ class DownloadService:
             _log("正在生成 EPUB...")
             e = Epub(raw_title, thread_url, output_dir=output_dir)
             e.plugin(client.s)
-            e.cover(content)
+            e.cover(content, pics=main_pics)
             e.add_text(
                 f"来自{thread_url}<br />版权归属原作者及X岛匿名版<br />"
                 "请勿用于违法用途，仅供学习交流使用，请在24小时内删除<br />"
@@ -170,7 +176,11 @@ class DownloadService:
                     if reply.get("img") else None
                 )
                 e.add_text(reply.get("content", ""), reply.get("title", "无标题"), pics)
-            out = e.finish()
+            def _epub_img_progress(done, total, failed):
+                step = 1 if total <= 10 else 5
+                if done == 1 or done == total or done % step == 0:
+                    _log(f"EPUB 配图进度 {done}/{total}（成功 {done - failed} / 失败 {failed}）")
+            out = e.finish(progress_cb=_epub_img_progress)
             generated.append(out)
             _log(f"EPUB 已生成: {out}")
 
@@ -194,7 +204,7 @@ class DownloadService:
             _log("正在生成 Markdown (在线图片)...")
             m = Markdown(raw_title, thread_url, mode="online", output_dir=output_dir)
             m.plugin(client.s)
-            m.add_cover(content)
+            m.add_cover(content, pics=main_pics)
             for reply in replies:
                 pics = (
                     ["https://image.nmb.best/image/" + reply["img"] + reply.get("ext", "")]
@@ -214,10 +224,14 @@ class DownloadService:
                 output_dir=output_dir, filename_suffix=suffix,
             )
             m.plugin(client.s)
-            m.add_cover(content)
-            md_img_total = sum(1 for r in replies if r.get("img"))
+            md_img_total = (1 if main_pics else 0) + sum(1 for r in replies if r.get("img"))
             md_img_done = 0
             md_step = 1 if md_img_total <= 10 else 5
+            m.add_cover(content, pics=main_pics)
+            if main_pics:
+                md_img_done += 1
+                st = m.img_stats
+                _log(f"Markdown 本地图进度 {md_img_done}/{md_img_total}（新下 {st['downloaded']} / 跳过 {st['skipped']} / 失败 {st['failed']}）")
             for reply in replies:
                 pics = (
                     ["https://image.nmb.best/image/" + reply["img"] + reply.get("ext", "")]
@@ -417,7 +431,7 @@ class DownloadService:
                 )
                 self.export_thread(
                     fin, tid, client, formats,
-                    md_path_type=md_path_type, output_dir=thread_dir, index_href=idx_href,
+                    md_path_type=md_path_type, output_dir=thread_dir, index_href=idx_href, log_cb=log_cb,
                 )
                 success += 1
                 _log(f"[{idx}/{total}] No.{tid} 下载成功")
@@ -492,6 +506,57 @@ class DownloadService:
         shelf = self.list_archive_shelf(root_dir)
         return {"category": clean, "shelf": shelf}
 
+    @staticmethod
+    def _rewrite_moved_html(dst_file: str, old_stem: str, new_stem: str, new_back_href: str):
+        """搬家后校正 HTML 内部 *_files 本地图引用（撞名改名时）与返回书架相对路径，保留原 mtime"""
+        try:
+            st = os.stat(dst_file)
+            with open(dst_file, "r", encoding="utf-8") as f:
+                doc = f.read()
+            updated = doc
+            if old_stem != new_stem:
+                old_dir_raw = f"{old_stem}_files"
+                new_dir_enc = url_quote(f"{new_stem}_files")
+                old_dir_enc = url_quote(old_dir_raw)
+                updated = updated.replace(f"./{old_dir_enc}/", f"./{new_dir_enc}/")
+                if old_dir_raw != old_dir_enc:
+                    updated = updated.replace(f"./{old_dir_raw}/", f"./{new_dir_enc}/")
+            if new_back_href:
+                esc_back = xml_escape(new_back_href)
+                updated = re.sub(
+                    r'(<a\s+id=["\']h-back-shelf["\']\s+href=["\'])([^"\']*)(["\'])',
+                    lambda m: f"{m.group(1)}{esc_back}{m.group(3)}",
+                    updated,
+                    count=1,
+                )
+            if updated != doc:
+                with open(dst_file, "w", encoding="utf-8") as f:
+                    f.write(updated)
+                os.utime(dst_file, (st.st_atime, st.st_mtime))
+        except Exception:
+            pass
+
+    @staticmethod
+    def _cleanup_empty_batch_dirs(start_dir: str, abs_root: str):
+        """仅自动清理批量下载（订阅_*）搬空或删空后残留的空壳目录，保留用户在 html/ 下建的分类目录"""
+        cur = os.path.abspath(start_dir)
+        html_root = os.path.abspath(os.path.join(abs_root, "html"))
+        while cur != abs_root and os.path.commonpath([abs_root, cur]) == abs_root:
+            if cur == html_root or os.path.commonpath([html_root, cur]) == html_root:
+                break
+            rel = os.path.relpath(cur, abs_root).replace("\\", "/")
+            top = rel.split("/", 1)[0]
+            if not top.startswith("订阅_"):
+                break
+            try:
+                if os.path.isdir(cur) and not os.listdir(cur):
+                    os.rmdir(cur)
+                else:
+                    break
+            except Exception:
+                break
+            cur = os.path.dirname(cur)
+
     def move_archive_items(self, rel_paths: list, target_category: str, root_dir: str = ".tmp") -> dict:
         abs_root = os.path.abspath(root_dir)
         cat = str(target_category or "").strip()
@@ -511,27 +576,37 @@ class DownloadService:
                 if not os.path.isfile(src_file) or not src_file.lower().endswith(".html"):
                     skipped += 1
                     continue
-                if os.path.abspath(os.path.dirname(src_file)) == os.path.abspath(dst_dir):
+                src_dir = os.path.dirname(src_file)
+                if os.path.abspath(src_dir) == os.path.abspath(dst_dir):
                     skipped += 1
                     continue
 
                 fname = os.path.basename(src_file)
                 stem, ext = os.path.splitext(fname)
+                dst_stem = stem
                 dst_file = os.path.join(dst_dir, fname)
-                if os.path.exists(dst_file):
+                if os.path.exists(dst_file) or (
+                    os.path.isdir(os.path.join(src_dir, f"{stem}_files"))
+                    and os.path.exists(os.path.join(dst_dir, f"{stem}_files"))
+                ):
                     n = 2
-                    while os.path.exists(os.path.join(dst_dir, f"{stem}_{n}{ext}")):
+                    while (
+                        os.path.exists(os.path.join(dst_dir, f"{stem}_{n}{ext}"))
+                        or os.path.exists(os.path.join(dst_dir, f"{stem}_{n}_files"))
+                    ):
                         n += 1
-                    dst_file = os.path.join(dst_dir, f"{stem}_{n}{ext}")
+                    dst_stem = f"{stem}_{n}"
+                    dst_file = os.path.join(dst_dir, f"{dst_stem}{ext}")
 
                 # 若存在配套 *_files 本地图片目录，一并迁移
-                src_assets = os.path.join(os.path.dirname(src_file), f"{stem}_files")
-                dst_stem = os.path.splitext(os.path.basename(dst_file))[0]
+                src_assets = os.path.join(src_dir, f"{stem}_files")
                 if os.path.isdir(src_assets):
                     dst_assets = os.path.join(dst_dir, f"{dst_stem}_files")
-                    if not os.path.exists(dst_assets):
-                        shutil.move(src_assets, dst_assets)
+                    shutil.move(src_assets, dst_assets)
                 shutil.move(src_file, dst_file)
+                back_rel = os.path.relpath(os.path.join(abs_root, "index.html"), dst_dir).replace("\\", "/")
+                self._rewrite_moved_html(dst_file, stem, dst_stem, back_rel)
+                self._cleanup_empty_batch_dirs(src_dir, abs_root)
                 moved += 1
             except Exception as e:
                 errors.append({"path": rp, "error": str(e)})
@@ -549,11 +624,13 @@ class DownloadService:
                     continue
                 if os.path.abspath(src_file) == os.path.abspath(os.path.join(abs_root, "index.html")):
                     continue
+                src_dir = os.path.dirname(src_file)
                 stem = os.path.splitext(os.path.basename(src_file))[0]
-                assets_dir = os.path.join(os.path.dirname(src_file), f"{stem}_files")
+                assets_dir = os.path.join(src_dir, f"{stem}_files")
                 os.remove(src_file)
                 if os.path.isdir(assets_dir):
                     shutil.rmtree(assets_dir, ignore_errors=True)
+                self._cleanup_empty_batch_dirs(src_dir, abs_root)
                 deleted += 1
             except Exception as e:
                 errors.append({"path": rp, "error": str(e)})
