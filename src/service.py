@@ -215,12 +215,20 @@ class DownloadService:
             )
             m.plugin(client.s)
             m.add_cover(content)
+            md_img_total = sum(1 for r in replies if r.get("img"))
+            md_img_done = 0
+            md_step = 1 if md_img_total <= 10 else 5
             for reply in replies:
                 pics = (
                     ["https://image.nmb.best/image/" + reply["img"] + reply.get("ext", "")]
                     if reply.get("img") else None
                 )
                 m.add_text(reply.get("content", ""), reply.get("title", "无标题"), pics)
+                if pics:
+                    md_img_done += 1
+                    if md_img_done == 1 or md_img_done == md_img_total or md_img_done % md_step == 0:
+                        st = m.img_stats
+                        _log(f"Markdown 本地图进度 {md_img_done}/{md_img_total}（新下 {st['downloaded']} / 跳过 {st['skipped']} / 失败 {st['failed']}）")
             out = m.finish()
             generated.append(out)
             _log(f"Markdown (本地) 已生成: {out}")
@@ -258,11 +266,25 @@ class DownloadService:
             h.set_main_post(fin)
             for reply in replies:
                 h.add_reply(reply)
-            out = h.finish()
+            def _html_img_progress(done, total, skipped, failed):
+                step = 1 if total <= 10 else 5
+                if done == 1 or done == total or done % step == 0:
+                    _log(f"HTML 本地图进度 {done}/{total}（新下 {done - skipped - failed} / 跳过 {skipped} / 失败 {failed}）")
+            out = h.finish(progress_cb=_html_img_progress)
             generated.append(out)
             _log(f"HTML (本地) 已生成: {out}")
 
         return generated
+
+    def get_cache_status(self, raw_id: str, mode: str = "all", extra_po_hashes=None, cache_dir: str = ".log") -> dict:
+        try:
+            thread_id = parse_thread_id(raw_id)
+        except Exception:
+            return {"valid": False, "exists": False, "pages": 0, "replies": 0, "mode": mode}
+        extra_hashes = parse_extra_po_hashes(extra_po_hashes)
+        effective_mode = "all" if extra_hashes else ("po" if mode == "po" else "all")
+        info = Xdnmb.get_cache_info(thread_id, mode=effective_mode, cache_dir=cache_dir)
+        return {"valid": True, **info}
 
     def download_single(
         self,
@@ -277,6 +299,7 @@ class DownloadService:
         manual_reviewer=None,
         extra_po_hashes=None,
         build_index: bool = False,
+        force_refresh: bool = False,
         output_dir: str = ".tmp",
         log_cb=None,
     ) -> dict:
@@ -287,15 +310,16 @@ class DownloadService:
         thread_id = parse_thread_id(raw_id)
         client = Xdnmb(cookie)
         extra_hashes = parse_extra_po_hashes(extra_po_hashes)
+        refresh_tip = "，强制全量重拉" if force_refresh else ""
         if extra_hashes:
             handler = client.all
             _log(
-                f"拉取串 No.{thread_id}（模式：多 PO 过滤，拉取全串；额外饼干：{', '.join(extra_hashes)}）..."
+                f"拉取串 No.{thread_id}（模式：多 PO 过滤，拉取全串；额外饼干：{', '.join(extra_hashes)}{refresh_tip}）..."
             )
         else:
             handler = client.po if mode == "po" else client.all
-            _log(f"拉取串 No.{thread_id}（模式：{'只看PO' if mode == 'po' else '所有回复'}）...")
-        fin = client.get_with_cache(thread_id, handler)
+            _log(f"拉取串 No.{thread_id}（模式：{'只看PO' if mode == 'po' else '所有回复'}{refresh_tip}）...")
+        fin = client.get_with_cache(thread_id, handler, force_refresh=force_refresh)
         if custom_title:
             fin["title"] = custom_title
         fin["id"] = thread_id
@@ -351,6 +375,7 @@ class DownloadService:
         filter_smart: bool = False,
         manual_reviewer=None,
         build_index: bool = False,
+        force_refresh: bool = False,
         output_root: str = ".tmp",
         log_cb=None,
         progress_cb=None,
@@ -374,7 +399,7 @@ class DownloadService:
             if progress_cb:
                 progress_cb(idx - 1, total, f"正在下载 [{idx}/{total}] No.{tid}")
             try:
-                fin = client.get_with_cache(tid, handler)
+                fin = client.get_with_cache(tid, handler, force_refresh=force_refresh)
                 if filter_auto or filter_smart or manual_reviewer is not None:
                     fin["Replies"] = self.apply_filters(
                         fin.get("Replies", []),

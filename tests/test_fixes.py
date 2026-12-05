@@ -214,7 +214,7 @@ class TestCoreFixes(unittest.TestCase):
                 )
 
                 # 填写额外饼干时即使选了 mode="po" 也必须改走 client.all 拉取全串
-                fake_client.get_with_cache.assert_called_once_with(67837728, fake_client.all)
+                fake_client.get_with_cache.assert_called_once_with(67837728, fake_client.all, force_refresh=False)
                 self.assertEqual(res["original_replies"], 4)
                 self.assertEqual(res["kept_replies"], 2)
                 with open(res["files"][0], "r", encoding="utf-8") as f:
@@ -486,6 +486,89 @@ class TestCoreFixes(unittest.TestCase):
                 self.assertEqual(r2.json()["output_dir"], custom)
             finally:
                 app_module.service = orig_service
+
+    def test_cache_status_force_refresh_and_local_image_skip_progress(self):
+        import json
+        from fastapi.testclient import TestClient
+        import app as app_module
+        import cli
+        from src.api import Xdnmb
+        from src.config import ConfigStore
+        from src.exporter import HtmlExporter, Markdown
+        from src.service import DownloadService
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. 缓存状态查询（含填额外 PO 自动切 all）
+            cache_file = os.path.join(tmp, "555001_all.json")
+            with open(cache_file, "w", encoding="utf-8") as f:
+                json.dump([{"id": 555001, "Replies": [{"id": 1}, {"id": 2}]}, {"id": 555001, "Replies": [{"id": 3}]}], f)
+            svc = DownloadService(ConfigStore("test_cache", conf_path=tmp))
+            st_all = svc.get_cache_status("555001", mode="all", cache_dir=tmp)
+            self.assertTrue(st_all["exists"])
+            self.assertEqual(st_all["pages"], 2)
+            self.assertEqual(st_all["replies"], 3)
+            st_po = svc.get_cache_status("555001", mode="po", cache_dir=tmp)
+            self.assertFalse(st_po["exists"])
+            st_multi = svc.get_cache_status("555001", mode="po", extra_po_hashes="AbC123", cache_dir=tmp)
+            self.assertTrue(st_multi["exists"])
+            self.assertEqual(st_multi["mode"], "all")
+
+            # 2. force_refresh=True 必须忽略旧缓存从第 1 页重拉
+            called_pages = []
+            def fake_all(tid, p):
+                called_pages.append(p)
+                if p == 1:
+                    return {"id": tid, "Replies": [{"id": 99}]}
+                return {"id": tid, "Replies": []}
+            fake_all.__name__ = "all"
+
+            client_api = Xdnmb("PHPSESSID=a; userhash=b")
+            client_api.cache = MagicMock(return_value=[{"id": 555001, "Replies": [{"id": 1}]}])
+            res_force = client_api.get_with_cache(555001, fake_all, force_refresh=True)
+            self.assertEqual(called_pages[0], 1)
+            self.assertEqual([r["id"] for r in res_force["Replies"]], [99])
+
+            # 3. Markdown 本地图：已存在非空图必须跳过（零网络请求）
+            fake_net = MagicMock()
+            fake_resp = MagicMock()
+            fake_resp.status_code = 200
+            fake_resp.content = b"\x89PNG\r\n\x1a\nabc"
+            fake_net.get.return_value = fake_resp
+
+            pic_url = "https://image.nmb.best/image/2026-12-05/same_pic.png"
+            m1 = Markdown("跳过图测试", "https://www.nmbxd1.com/t/555001", mode="local", output_dir=tmp)
+            m1.plugin(fake_net)
+            m1.add_text("楼1", "无标题", [pic_url])
+            m1.finish()
+            self.assertEqual(m1.img_stats["downloaded"], 1)
+            self.assertEqual(fake_net.get.call_count, 1)
+
+            m2 = Markdown("跳过图测试", "https://www.nmbxd1.com/t/555001", mode="local", output_dir=tmp)
+            m2.plugin(fake_net)
+            m2.add_text("楼1", "无标题", [pic_url])
+            m2.finish()
+            self.assertEqual(m2.img_stats["skipped"], 1)
+            self.assertEqual(fake_net.get.call_count, 1)
+
+            # 4. HTML 本地图进度回调（含跳过计数）
+            events = []
+            h = HtmlExporter("进度测试", 555001, "https://www.nmbxd1.com/t/555001", mode="local", output_dir=tmp)
+            h.plugin(fake_net)
+            h.set_main_post({"id": 555001, "img": "2026-12-05/p1", "ext": ".png", "content": "图1"})
+            h.add_reply({"id": 555002, "img": "2026-12-05/p2", "ext": ".png", "content": "图2"})
+            h.finish(progress_cb=lambda d, t, s, f: events.append((d, t, s, f)))
+            self.assertEqual(len(events), 2)
+            self.assertEqual(events[-1], (2, 2, 0, 0))
+
+            # 5. CLI --force 与 FastAPI /api/cache-status
+            parser = cli.build_parser()
+            self.assertTrue(parser.parse_args(["dl", "555001", "--force"]).force)
+            self.assertTrue(parser.parse_args(["sub", "dl", "--all", "--force"]).force)
+
+            client = TestClient(app_module.app)
+            r_cache = client.get("/api/cache-status", params={"thread_id": "555001", "mode": "all"})
+            self.assertEqual(r_cache.status_code, 200)
+            self.assertIn("exists", r_cache.json())
 
 
 if __name__ == "__main__":

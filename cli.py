@@ -83,6 +83,7 @@ def cmd_dl(args, svc: DownloadService):
         filter_smart=f_smart,
         extra_po_hashes=args.extra_po,
         build_index=args.index,
+        force_refresh=args.force,
         output_dir=args.out.strip() or svc.get_output_dir(),
         log_cb=print,
     )
@@ -138,6 +139,7 @@ def cmd_sub(args, svc: DownloadService):
             filter_auto=f_auto,
             filter_smart=f_smart,
             build_index=args.index,
+            force_refresh=args.force,
             output_root=args.out.strip() or svc.get_output_dir(),
             log_cb=print,
         )
@@ -210,6 +212,7 @@ def build_parser() -> argparse.ArgumentParser:
     pd.add_argument("--po", action="store_true", help="只下载 PO 的回复")
     pd.add_argument("--extra-po", default="", help="额外 PO 饼干（逗号/空格分隔），填写后自动拉取全串按多 PO 白名单过滤")
     pd.add_argument("--index", action="store_true", help="导出 HTML 后自动更新离线书架首页 (index.html)")
+    pd.add_argument("--force", action="store_true", help="忽略本地分页缓存，强制从第 1 页全量重拉")
     pd.add_argument("-t", "--title", default="", help="自定义标题")
     pd.add_argument("--filter", default="", help="内容过滤，逗号分隔: auto,smart")
     pd.add_argument("--abs", action="store_true", help="Markdown 本地图使用绝对路径")
@@ -228,6 +231,7 @@ def build_parser() -> argparse.ArgumentParser:
     ps_dl.add_argument("-f", "--format", default="txt", help="导出格式: txt,epub,html,html_local,md,md_local")
     ps_dl.add_argument("--po", action="store_true", help="只下载 PO 回复")
     ps_dl.add_argument("--index", action="store_true", help="导出 HTML 后自动更新离线书架首页 (index.html)")
+    ps_dl.add_argument("--force", action="store_true", help="忽略本地分页缓存，强制从第 1 页全量重拉")
     ps_dl.add_argument("--filter", default="", help="内容过滤: auto,smart")
     ps_dl.add_argument("--abs", action="store_true", help="Markdown 本地图使用绝对路径")
     ps_dl.add_argument("-o", "--out", default="", help="输出根目录（默认读取已配置的 output_dir，未配置时为 .tmp）")

@@ -194,9 +194,9 @@ class Xdnmb:
             raise
         return fin
 
-    def get_with_cache(self, id, handle):
+    def get_with_cache(self, id, handle, force_refresh=False):
         cache_key = f"{id}_{handle.__name__}"
-        c = self.cache(cache_key)
+        c = False if force_refresh else self.cache(cache_key)
         if isinstance(c, list) and len(c) > 0:
             fin = self.get_all(id, handle, p=len(c) + 1, fin=c)
         else:
@@ -205,6 +205,28 @@ class Xdnmb:
         if len(fin) > 1:
             self.cache(cache_key, fin[:-1])
         return self.transform(fin)
+
+    @staticmethod
+    def get_cache_info(thread_id, mode="all", cache_dir=".log") -> dict:
+        m = "po" if mode == "po" else "all"
+        path = os.path.join(cache_dir, f"{thread_id}_{m}.json")
+        if not os.path.exists(path):
+            return {"exists": False, "pages": 0, "replies": 0, "mode": m, "thread_id": int(thread_id)}
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list) and data:
+                replies = sum(len(p.get("Replies", [])) for p in data if isinstance(p, dict))
+                return {
+                    "exists": True,
+                    "pages": len(data),
+                    "replies": replies,
+                    "mode": m,
+                    "thread_id": int(thread_id),
+                }
+        except Exception:
+            pass
+        return {"exists": False, "pages": 0, "replies": 0, "mode": m, "thread_id": int(thread_id)}
 
     @staticmethod
     def success(r):

@@ -330,25 +330,35 @@ class Markdown:
         self.filepath = os.path.join(self.output_dir, f"{self.file_stem}.md")
         self.f = open(self.filepath, "w", encoding="utf-8")
         self._ended_with_hr = False
+        self.img_stats = {"downloaded": 0, "skipped": 0, "failed": 0}
 
     def plugin(self, Net: Network):
         self.s = Net
 
     def download_image(self, url):
+        filename = sanitize_folder_name(url.split("/")[-1].split("?")[0], max_length=120)
+        local_path = os.path.join(self.img_dir, "images", filename)
+        target_ref = os.path.abspath(local_path) if self.path_type == "absolute" else f"./{self.img_folder_name}/images/{filename}"
+        if os.path.exists(local_path) and os.path.getsize(local_path) > 0:
+            self.img_stats["skipped"] += 1
+            return target_ref
         if not self.s:
+            self.img_stats["failed"] += 1
             return None
         try:
             r = self.s.get(url, timeout=15)
             if r.status_code != 200:
+                self.img_stats["failed"] += 1
                 return None
-            filename = sanitize_folder_name(url.split("/")[-1].split("?")[0], max_length=120)
-            local_path = os.path.join(self.img_dir, "images", filename)
             with open(local_path, "wb") as f:
                 f.write(r.content)
             if os.path.exists(local_path) and os.path.getsize(local_path) > 0:
-                return os.path.abspath(local_path) if self.path_type == "absolute" else f"./{self.img_folder_name}/images/{filename}"
+                self.img_stats["downloaded"] += 1
+                return target_ref
         except Exception:
+            self.img_stats["failed"] += 1
             return None
+        self.img_stats["failed"] += 1
         return None
 
     def format_text(self, text):
@@ -1272,7 +1282,7 @@ html.dark .h-footer { border-top-color: #3a3632; color: #9b9288; }
     def add_reply(self, reply: dict):
         self.replies.append(dict(reply or {}))
 
-    def _download_local_images(self, posts: list) -> dict:
+    def _download_local_images(self, posts: list, progress_cb=None) -> dict:
         """在 mode='local' 下并发下载所有不重复配图，返回 {img_key: 相对路径}"""
         if self.mode != "local" or not self.s:
             return {}
@@ -1295,24 +1305,33 @@ html.dark .h-footer { border-top-color: #3a3632; color: #9b9288; }
             local_path = os.path.join(self.img_dir, filename)
             rel_path = f"./{url_quote(self.img_folder_name)}/images/{url_quote(filename)}"
             if os.path.exists(local_path) and os.path.getsize(local_path) > 0:
-                return key, rel_path
+                return key, rel_path, "skipped"
             try:
                 r = self.s.get(url, timeout=15)
                 if r.status_code == 200 and r.content:
                     with open(local_path, "wb") as f:
                         f.write(r.content)
-                    return key, rel_path
+                    return key, rel_path, "downloaded"
             except Exception:
                 pass
-            return key, ""
+            return key, "", "failed"
 
         mapping = {}
+        total = len(tasks)
+        done = skipped = failed = 0
         with ThreadPoolExecutor(max_workers=6) as pool:
             futures = [pool.submit(_fetch, it) for it in tasks.items()]
             for fut in as_completed(futures):
-                k, rel = fut.result()
+                k, rel, status = fut.result()
+                done += 1
+                if status == "skipped":
+                    skipped += 1
+                elif status == "failed":
+                    failed += 1
                 if rel:
                     mapping[k] = rel
+                if progress_cb:
+                    progress_cb(done, total, skipped, failed)
         return mapping
 
     def _render_img_html(self, post: dict, local_img: str = ""):
@@ -1363,10 +1382,10 @@ html.dark .h-footer { border-top-color: #3a3632; color: #9b9288; }
             "</div>"
         )
 
-    def finish(self):
+    def finish(self, progress_cb=None):
         main = self.main_post or {"id": self.thread_id, "title": self.raw_name, "content": ""}
         main_id = main.get("id", self.thread_id)
-        local_map = self._download_local_images([main] + self.replies)
+        local_map = self._download_local_images([main] + self.replies, progress_cb=progress_cb)
 
         main_img_key = f"{(main.get('img') or '').strip()}{(main.get('ext') or '').strip()}"
         main_local_img = local_map.get(main_img_key, "")

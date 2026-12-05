@@ -121,6 +121,7 @@ class SingleDownloadReq(BaseModel):
     filter_smart: bool = False
     filter_manual: bool = False
     build_index: bool = False
+    force_refresh: bool = False
 
 
 class SubFetchReq(BaseModel):
@@ -139,6 +140,7 @@ class BatchDownloadReq(BaseModel):
     filter_smart: bool = False
     filter_manual: bool = False
     build_index: bool = False
+    force_refresh: bool = False
 
 
 class MigrateReq(BaseModel):
@@ -205,6 +207,13 @@ def save_output_dir(req: OutputDirReq):
         return {"ok": True, "output_dir": saved, "output_dir_abs": abs_path}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/cache-status")
+def get_cache_status(thread_id: str = "", mode: str = "all", extra_po: str = ""):
+    if not thread_id.strip():
+        return {"valid": False, "exists": False, "pages": 0, "replies": 0, "mode": mode}
+    return service.get_cache_status(thread_id, mode=mode, extra_po_hashes=extra_po)
 
 
 @app.post("/api/cookie")
@@ -362,6 +371,7 @@ def start_single_download(req: SingleDownloadReq):
                 manual_reviewer=reviewer,
                 extra_po_hashes=req.extra_po,
                 build_index=req.build_index,
+                force_refresh=req.force_refresh,
                 output_dir=service.get_output_dir(),
                 log_cb=lambda m: hub.log(m, "single"),
             )
@@ -406,6 +416,7 @@ def start_batch_download(req: BatchDownloadReq):
                 filter_smart=req.filter_smart,
                 manual_reviewer=reviewer,
                 build_index=req.build_index,
+                force_refresh=req.force_refresh,
                 output_root=service.get_output_dir(),
                 log_cb=lambda m: hub.log(m, "single"),
                 progress_cb=lambda cur, tot, msg: hub.emit(

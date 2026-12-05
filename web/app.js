@@ -380,6 +380,43 @@ function initActions() {
 
   $("#btn-clear-log").addEventListener("click", () => ($("#log-box").textContent = ""));
 
+  let cacheTimer = null;
+  async function refreshSingleCacheBadge() {
+    const badge = $("#single-cache-badge");
+    if (!badge) return;
+    const tid = ($("#single-id")?.value || "").trim();
+    if (!tid) {
+      badge.textContent = "";
+      return;
+    }
+    try {
+      const params = new URLSearchParams({
+        thread_id: tid,
+        mode: state.mode,
+        extra_po: ($("#single-extra-po")?.value || "").trim(),
+      });
+      const res = await api(`/api/cache-status?${params.toString()}`);
+      if (!res.valid) {
+        badge.textContent = "";
+      } else if (res.exists) {
+        badge.textContent = `（已缓存 ${res.pages} 页 · ${res.replies} 回复）`;
+        badge.style.color = "var(--accent)";
+      } else {
+        badge.textContent = "（暂无本地分页缓存）";
+        badge.style.color = "";
+      }
+    } catch (_) {
+      badge.textContent = "";
+    }
+  }
+  const scheduleCacheCheck = () => {
+    clearTimeout(cacheTimer);
+    cacheTimer = setTimeout(refreshSingleCacheBadge, 320);
+  };
+  $("#single-id")?.addEventListener("input", scheduleCacheCheck);
+  $("#single-extra-po")?.addEventListener("input", scheduleCacheCheck);
+  $$('[data-sync="mode"] button').forEach((b) => b.addEventListener("click", scheduleCacheCheck));
+
   $("#btn-single-start").addEventListener("click", async () => {
     const formats = getSelectedFormats("single-formats");
     try {
@@ -397,6 +434,7 @@ function initActions() {
           filter_smart: state.filters.smart,
           filter_manual: state.filters.manual,
           build_index: Boolean($("#single-build-index")?.checked),
+          force_refresh: Boolean($("#single-force-refresh")?.checked),
         }),
       });
     } catch (e) {
@@ -452,6 +490,7 @@ function initActions() {
           filter_smart: state.filters.smart,
           filter_manual: state.filters.manual,
           build_index: Boolean($("#batch-build-index")?.checked),
+          force_refresh: Boolean($("#batch-force-refresh")?.checked),
         }),
       });
     } catch (e) {

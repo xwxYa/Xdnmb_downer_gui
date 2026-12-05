@@ -110,7 +110,7 @@
           <div class="card">
             <div class="grid-2">
               <div class="field">
-                <label>串 ID 或网址</label>
+                <label>串 ID 或网址 <span id="single-cache-badge" class="hint" style="margin-left:6px;"></span></label>
                 <input id="single-id" class="input" type="text" placeholder="如 51340998 或 https://www.nmbxd1.com/t/51340998" />
               </div>
               <div class="field">
@@ -135,8 +135,9 @@
                 <label class="pill"><input type="checkbox" value="md_online" /><span>Markdown · 在线图</span></label>
                 <label class="pill"><input type="checkbox" value="md_local" /><span>Markdown · 本地图</span></label>
               </div>
-              <div style="margin-top: 10px;">
+              <div style="margin-top: 10px; display: flex; flex-wrap: wrap; gap: 16px;">
                 <label class="check-row"><input type="checkbox" id="single-build-index" /><span>导出 HTML 时自动更新离线书架首页 (index.html)</span></label>
+                <label class="check-row" title="忽略 .log/ 里的分页缓存，从第 1 页全量重新拉取"><input type="checkbox" id="single-force-refresh" /><span>强制全量重拉（忽略缓存）</span></label>
               </div>
               <div class="inline-controls">
                 <div class="inline-group">
@@ -223,6 +224,7 @@
               <label class="check-row"><input type="checkbox" data-sync-check="filter-smart" /><span>无意义词</span></label>
               <label class="check-row"><input type="checkbox" data-sync-check="filter-manual" /><span>手动审核</span></label>
               <label class="check-row"><input type="checkbox" id="batch-build-index" checked /><span>更新书架</span></label>
+              <label class="check-row" title="忽略本地分页缓存，强制全量重拉"><input type="checkbox" id="batch-force-refresh" /><span>强制重拉</span></label>
               <input id="batch-search" class="input input-sm search-box" type="text" placeholder="按标题 / 串号 / 内容筛选..." />
             </div>
           </div>
