@@ -434,6 +434,7 @@ class TestCoreFixes(unittest.TestCase):
             self.assertIn('id="btn-dedupe"', idx_body)
             self.assertIn("dedupeLatest", idx_body)
             self.assertIn("older-toggle", idx_body)
+            self.assertIn("mark.h-search-hl", idx_body)
 
     def test_custom_output_dir_service_api_and_cli(self):
         from fastapi.testclient import TestClient

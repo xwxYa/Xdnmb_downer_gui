@@ -1743,6 +1743,16 @@ a:hover { color: #059; text-decoration: underline; }
 .h-btn { background: #f0e0d6; cursor: pointer; }
 .h-btn:hover { background: #e8cfc0; }
 .h-btn.active { background: #cc1105; color: #fff; border-color: #cc1105; }
+mark.h-search-hl {
+  background: #ffe57f;
+  color: #2b1900;
+  padding: 0 2px;
+  border-radius: 2px;
+}
+html.dark mark.h-search-hl {
+  background: #7c5a10;
+  color: #fff3c4;
+}
 .older-wrap { margin-top: 8px; padding-top: 6px; border-top: 1px dashed #d9bfb7; }
 .older-toggle {
   border: 1px solid #d9bfb7;
@@ -1907,6 +1917,25 @@ html.dark .p-btn.active { background: #cc1105; color: #fff; border-color: #cc110
     });
   }
 
+  function hl(s) {
+    var text = String(s || '');
+    if (!query) return esc(text);
+    var needle = query.toLowerCase();
+    var needleLen = needle.length;
+    if (!needleLen) return esc(text);
+    var lower = text.toLowerCase();
+    var out = '';
+    var pos = 0;
+    var hit;
+    while ((hit = lower.indexOf(needle, pos)) !== -1) {
+      if (hit > pos) out += esc(text.slice(pos, hit));
+      out += '<mark class="h-search-hl">' + esc(text.slice(hit, hit + needleLen)) + '</mark>';
+      pos = hit + needleLen;
+    }
+    if (pos < text.length) out += esc(text.slice(pos));
+    return out;
+  }
+
   function renderMenu() {
     var imgCount = ITEMS.filter(function(i) { return i.hasImg; }).length;
     var longCount = ITEMS.filter(function(i) { return i.replyCount >= 50; }).length;
@@ -2011,8 +2040,8 @@ html.dark .p-btn.active { background: #cc1105; color: #fff; border-color: #cc110
             + '<div id="' + oid + '" class="older-list">'
             + it._older.map(function(o) {
                 return '<div class="older-row">'
-                  + '<a href="' + o.href + '">' + esc(o.title) + '</a>'
-                  + '<span class="thread-tag">' + esc(o.group) + '</span>'
+                  + '<a href="' + o.href + '">' + hl(o.title) + '</a>'
+                  + '<span class="thread-tag">' + hl(o.group) + '</span>'
                   + '<span>回复：' + o.replyCount + '</span>'
                   + (o.exportedAt ? '<span>归档于：' + esc(o.exportedAt) + '</span>' : '')
                   + '</div>';
@@ -2022,13 +2051,13 @@ html.dark .p-btn.active { background: #cc1105; color: #fff; border-color: #cc110
         return '<article class="thread-card">' + thumb
           + '<div class="thread-main">'
           + '<div class="thread-head">'
-          + '<a class="thread-title" href="' + it.href + '">' + esc(it.title) + '</a>'
-          + '<span class="thread-no">No.' + it.threadId + '</span>'
-          + (it.uid ? '<span class="thread-uid">ID:' + esc(it.uid) + '</span>' : '')
+          + '<a class="thread-title" href="' + it.href + '">' + hl(it.title) + '</a>'
+          + '<span class="thread-no">' + hl('No.' + it.threadId) + '</span>'
+          + (it.uid ? '<span class="thread-uid">' + hl('ID:' + it.uid) + '</span>' : '')
           + modeTag
-          + '<span class="thread-tag">' + esc(it.group) + '</span>'
+          + '<span class="thread-tag">' + hl(it.group) + '</span>'
           + '</div>'
-          + '<div class="thread-preview">' + esc(it.preview || '(无文字摘要)') + '</div>'
+          + '<div class="thread-preview">' + hl(it.preview || '(无文字摘要)') + '</div>'
           + '<div class="thread-foot">'
           + '<span>回复：' + it.replyCount + '（PO：' + it.poCount + '）</span>'
           + (it.createdAt ? '<span>原串时间：' + esc(it.createdAt) + '</span>' : '')
